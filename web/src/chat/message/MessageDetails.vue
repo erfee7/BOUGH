@@ -11,7 +11,18 @@
             <!-- Model -->
             <div class="detail-row" v-if="model">
                 <span class="detail-label">Model</span>
-                <span class="detail-value">{{ model }}</span>
+                <div class="model-value-row">
+                    <span class="detail-value">{{ model }}</span>
+                    <button
+                        v-if="creationData?.source === 'model'"
+                        @click="handleUseConfig"
+                        class="use-config-btn"
+                        :class="{ 'is-used': isUsed }"
+                        title="Load this message's model and parameters into generation config"
+                    >
+                        {{ isUsed ? 'Used' : 'Use' }}
+                    </button>
+                </div>
             </div>
 
             <!-- Parameters (Smart GUI) -->
@@ -61,7 +72,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, onUnmounted } from 'vue';
 
 const props = defineProps<{
     creationData?: any,
@@ -70,6 +81,27 @@ const props = defineProps<{
 }>();
 
 const model = computed(() => props.creationData?.model);
+
+const emit = defineEmits<{
+    (e: 'load-config'): void
+}>();
+
+const isUsed = ref(false);
+let usedTimer: ReturnType<typeof setTimeout> | null = null;
+
+function handleUseConfig() {
+    emit('load-config');
+    isUsed.value = true;
+    if (usedTimer) clearTimeout(usedTimer);
+    usedTimer = setTimeout(() => {
+        isUsed.value = false;
+        usedTimer = null;
+    }, 2000);
+}
+
+onUnmounted(() => {
+    if (usedTimer) clearTimeout(usedTimer);
+});
 
 // Smart GUI for arbitrary parameters
 const parameterChips = computed(() => {
@@ -216,6 +248,44 @@ const throughput = computed(() => {
     color: var(--text-muted);
     font-size: 11px;
     margin-left: 4px;
+}
+
+.model-value-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+}
+
+.model-value-row .detail-value {
+    min-width: 0;
+}
+
+.use-config-btn {
+    flex-shrink: 0;
+    min-width: 48px;
+    text-align: center;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: color 0.2s, background 0.2s, border-color 0.2s;
+}
+
+.use-config-btn:hover {
+    color: var(--text-primary);
+    background: var(--bg-tertiary);
+    border-color: var(--accent-blue);
+}
+
+.use-config-btn.is-used {
+    color: var(--accent-green);
+    border-color: var(--accent-green);
 }
 
 @media (max-width: 768px) {
