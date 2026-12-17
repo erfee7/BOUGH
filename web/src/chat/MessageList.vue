@@ -58,7 +58,9 @@ const {
     scrollToBottom,
     scrollPrevMessage,
     scrollNextMessage,
-    scrollMessageIntoView
+    scrollMessageIntoView,
+    getTileRelBottom,
+    anchorTileBottom
 } = useMessageScroll(messagesContainer, messagesContent);
 
 watch([canScrollUp, canScrollDown], ([up, down]) => {
@@ -93,16 +95,8 @@ watch(editingMessageId, async (id) => {
 
 // Branch switch: pin the switched message's footer at the same screen position
 async function handleSwitchSibling(msg: Message, direction: 'prev' | 'next') {
-    const container = messagesContainer.value;
-    if (!container) {
-        messageStore.switchSibling(msg.id, direction);
-        return;
-    }
-
     const index = messageStore.activePath.findIndex(m => m.id === msg.id);
-    const containerTop = container.getBoundingClientRect().top;
-    const tile = container.querySelector<HTMLElement>(`[data-message-id="${msg.id}"]`);
-    const relOld = tile ? tile.getBoundingClientRect().bottom - containerTop : null;
+    const relOld = getTileRelBottom(msg.id);
 
     messageStore.switchSibling(msg.id, direction);
 
@@ -110,17 +104,8 @@ async function handleSwitchSibling(msg: Message, direction: 'prev' | 'next') {
     await nextTick();
 
     const newMsg = messageStore.activePath[index];
-    const newTile = newMsg
-        ? container.querySelector<HTMLElement>(`[data-message-id="${newMsg.id}"]`)
-        : null;
-    if (!newTile) return;
-
-    // Scroll clamped, so the new footer always ends up on-screen even for short siblings near the edges
-    const newBottom =
-        newTile.getBoundingClientRect().bottom - containerTop + container.scrollTop;
-    const target = newBottom - relOld;
-    const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
-    container.scrollTop = Math.min(Math.max(target, 0), maxScrollTop);
+    if (!newMsg) return;
+    anchorTileBottom(newMsg.id, relOld);
 }
 
 defineExpose({

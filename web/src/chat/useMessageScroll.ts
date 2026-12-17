@@ -3,7 +3,8 @@ import { ref, onMounted, onUnmounted, type Ref } from 'vue';
 const UP_THRESHOLD = 56;        // Past this far into a message, Up returns to its top first
 const DOWN_TOLERANCE = 8;      // Skips sub-pixel rounding on Down
 const BOUNDARY_TOLERANCE = 2;  // Dead zone for the boundary flags
-const STICKY_EPSILON = 1;   // Drifting distance to release the following
+const SCROLL_EPSILON = 1;       // Sub-pixel scrollTop rounding tolerance for sticky/anchor release
+const ANCHOR_SETTLE_MS = 500;   // Window to keep re-pinning a sibling while async content renders
 
 export function useMessageScroll(
     containerRef: Ref<HTMLElement | null>,
@@ -16,6 +17,8 @@ export function useMessageScroll(
     let following = false;
 
     let resizeObserver: ResizeObserver | null = null;
+    let anchor: { messageId: string; targetRelBottom: number; lastScrollTop: number } | null = null;
+    let anchorTimer: ReturnType<typeof setTimeout> | null = null;
 
     // State updates
     function updateBoundaryFlags() {
@@ -30,18 +33,51 @@ export function useMessageScroll(
         canScrollDown.value = container.scrollTop < maxScrollTop - BOUNDARY_TOLERANCE;
     }
 
-    function handleScroll() {
+    function clearAnchor() {
+        anchor = null;
+        if (anchorTimer !== null) {
+            clearTimeout(anchorTimer);
+            anchorTimer = null;
+        }
+    }
+
+    function applyAnchor() {
         const container = containerRef.value;
-        if (!container) return;
+        if (!container || !anchor) return;
+        const tile = container.querySelector<HTMLElement>(`[data-message-id="${anchor.messageId}"]`);
+        if (!tile) {
+            clearAnchor();
+            return;
+        }
+
+        const containerTop = container.getBoundingClientRect().top;
+        const tileBottom = tile.getBoundingClientRect().bottom - containerTop + container.scrollTop;
+        const target = tileBottom - anchor.targetRelBottom;
         const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
-        following = container.scrollTop >= maxScrollTop - STICKY_EPSILON;
+        container.scrollTop = Math.min(Math.max(target, 0), maxScrollTop);
+        anchor.lastScrollTop = container.scrollTop;
         updateBoundaryFlags();
     }
 
-    // Content grew/shrank. Instant scroll when following
+    function handleScroll() {
+        const container = containerRef.value;
+        if (!container) return;
+        if (anchor && Math.abs(container.scrollTop - anchor.lastScrollTop) > SCROLL_EPSILON) {
+            clearAnchor();
+        }
+        const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+        following = container.scrollTop >= maxScrollTop - SCROLL_EPSILON;
+        updateBoundaryFlags();
+    }
+
+    // Content grew/shrank. Re-pin active anchor, or instant scroll when following
     function handleContentResize() {
         const container = containerRef.value;
         if (!container) return;
+        if (anchor) {
+            applyAnchor();
+            return;
+        }
         if (following) {
             container.scrollTo({
                 top: container.scrollHeight - container.clientHeight,
@@ -61,6 +97,7 @@ export function useMessageScroll(
     }
 
     function scrollToY(top: number, smooth: boolean = true) {
+        clearAnchor();
         containerRef.value?.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' });
     }
 
@@ -71,6 +108,7 @@ export function useMessageScroll(
     }
 
     function scrollToBottom(smooth: boolean = true) {
+        clearAnchor();
         const container = containerRef.value;
         if (!container) return;
         following = true;
@@ -127,6 +165,28 @@ export function useMessageScroll(
         }
     }
 
+    function getTileRelBottom(messageId: string): number | null {
+        const container = containerRef.value;
+        if (!container) return null;
+        const tile = container.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`);
+        if (!tile) return null;
+        return tile.getBoundingClientRect().bottom - container.getBoundingClientRect().top;
+    }
+
+    function anchorTileBottom(messageId: string, targetRelBottom: number) {
+        clearAnchor();
+        following = false;
+        anchor = {
+            messageId,
+            targetRelBottom,
+            lastScrollTop: containerRef.value?.scrollTop ?? 0
+        };
+        applyAnchor();
+        if (anchor) {
+            anchorTimer = setTimeout(clearAnchor, ANCHOR_SETTLE_MS);
+        }
+    }
+
     onMounted(() => {
         const container = containerRef.value;
         if (!container) return;
@@ -142,6 +202,7 @@ export function useMessageScroll(
     });
 
     onUnmounted(() => {
+        clearAnchor();
         containerRef.value?.removeEventListener('scroll', handleScroll);
         resizeObserver?.disconnect();
     });
@@ -153,6 +214,8 @@ export function useMessageScroll(
         scrollToBottom,
         scrollPrevMessage,
         scrollNextMessage,
-        scrollMessageIntoView
+        scrollMessageIntoView,
+        getTileRelBottom,
+        anchorTileBottom
     };
 }
