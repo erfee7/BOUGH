@@ -114,6 +114,12 @@ export const useGenerationConfigStore = defineStore('generationConfig', () => {
         );
     }
 
+    function getModelPrefix(model: string | null | undefined): string | null {
+        if (!model) return null;
+        const slash = model.indexOf('/');
+        return slash > 0 ? model.slice(0, slash) : null;
+    }
+
     const VALID_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 
     function applyParameters(params: Record<string, unknown>) {
@@ -173,7 +179,20 @@ export const useGenerationConfigStore = defineStore('generationConfig', () => {
             return;
         }
 
-        // Tier 3: No match -> clear to Default first, then let watcher flip to Custom + dirty
+        // Tier 3: Prefix-only match (e.g. "openai/...") -> load preset cleanly first, then let watcher mark model/params dirty
+        const targetPrefix = getModelPrefix(targetModel);
+        const prefixMatch = targetPrefix
+            ? pickMatch(presets.filter(p => getModelPrefix(p.model) === targetPrefix))
+            : null;
+        if (prefixMatch) {
+            loadPreset(prefixMatch);
+            await nextTick();
+            model.value = targetModel;
+            applyParameters(targetParams);
+            return;
+        }
+
+        // Tier 4: No match -> clear to Default first, then let watcher flip to Custom + dirty
         clearConfig();
         await nextTick();
         model.value = targetModel;
