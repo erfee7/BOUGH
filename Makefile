@@ -2,7 +2,7 @@
 BOUGH_VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo "unknown")
 export BOUGH_VERSION
 
-.PHONY: dev dev-d dev-down dev-purge prod prod-build prod-down test manage release
+.PHONY: dev dev-d dev-down dev-purge prod prod-build prod-down test manage release release-check
 
 # Start dev environment
 dev:
@@ -44,16 +44,30 @@ manage:
 %:
 	@:
 
-# Build and push release images
-release:
-	@if [ "$(BOUGH_VERSION)" = "unknown" ] || [[ "$(BOUGH_VERSION)" == *"-dirty"* ]]; then \
-		echo "Error: Cannot release an untagged or dirty repository. Please commit and tag first."; \
+REGISTRY := ghcr.io/erfee7
+API_IMAGE := $(REGISTRY)/bough-api
+WEB_IMAGE := $(REGISTRY)/bough-web
+
+# Validate release conditions
+release-check:
+	@if ! git describe --tags --exact-match HEAD >/dev/null 2>&1; then \
+		echo "Error: HEAD must be tagged before releasing."; \
 		exit 1; \
 	fi
+	@if [ -n "$$(git status --porcelain)" ]; then \
+		echo "Error: Working tree must be clean before releasing."; \
+		exit 1; \
+	fi
+	@echo "Release checks passed for $(BOUGH_VERSION)."
+
+# Build and push release images
+release: release-check
+	@echo "Building release $(BOUGH_VERSION)..."
 	docker compose build --provenance=false api web
-	docker tag ghcr.io/erfee7/bough-api:$(BOUGH_VERSION) ghcr.io/erfee7/bough-api:latest
-	docker tag ghcr.io/erfee7/bough-web:$(BOUGH_VERSION) ghcr.io/erfee7/bough-web:latest
-	docker push ghcr.io/erfee7/bough-api:$(BOUGH_VERSION)
-	docker push ghcr.io/erfee7/bough-api:latest
-	docker push ghcr.io/erfee7/bough-web:$(BOUGH_VERSION)
-	docker push ghcr.io/erfee7/bough-web:latest
+	docker tag $(API_IMAGE):$(BOUGH_VERSION) $(API_IMAGE):latest
+	docker tag $(WEB_IMAGE):$(BOUGH_VERSION) $(WEB_IMAGE):latest
+	docker push $(API_IMAGE):$(BOUGH_VERSION)
+	docker push $(WEB_IMAGE):$(BOUGH_VERSION)
+	docker push $(API_IMAGE):latest
+	docker push $(WEB_IMAGE):latest
+	@echo "Successfully released $(BOUGH_VERSION)."
