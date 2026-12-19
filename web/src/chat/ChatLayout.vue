@@ -23,10 +23,10 @@
                     @update:modelValue="inputText = $event"
                     :developerPrompt="developerPrompt"
                     @update:developerPrompt="developerPrompt = $event"
-                    :drafts="attachmentStore.drafts"
-                    @files-added="attachmentStore.addFiles"
-                    @remove-draft="attachmentStore.removeDraft"
-                    @retry-draft="attachmentStore.retryDraft"
+                    :drafts="drafts"
+                    @files-added="addFiles"
+                    @remove-draft="removeDraft"
+                    @retry-draft="retryDraft"
                     @send="send"
                     @cancel="cancel"
                     @openLibrary="isPromptLibraryVisible = true"
@@ -67,13 +67,11 @@ import GenerationConfigBar from './generation_config/GenerationConfigBar.vue';
 import SettingsModal from '@/shared/SettingsModal.vue';
 import { useConversationStore } from './stores/conversation';
 import { useMessageStore } from './stores/message';
-import { useAttachmentStore } from './stores/attachment';
 import { useChatEngine } from './useChatEngine';
 import { useAuthStore } from '@/auth/stores/auth';
 
 const conversationStore = useConversationStore();
 const messageStore = useMessageStore();
-const attachmentStore = useAttachmentStore();
 const authStore = useAuthStore();
 
 // The single engine instance: the composer is shell-level chrome, so its
@@ -83,6 +81,10 @@ const {
     inputText,
     systemPrompt,
     developerPrompt,
+    drafts,
+    addFiles,
+    removeDraft,
+    retryDraft,
     initialize, 
     navigate,
     send,

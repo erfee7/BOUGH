@@ -36,7 +36,7 @@
             </div>
             
             <!-- Content Area -->
-            <AttachmentList :attachments="message.attachments ?? []" />
+            <AttachmentList v-if="!isEditing" :attachments="message.attachments ?? []" />
             <div 
                 v-if="!isPrompt || isExpanded || isEditing" 
                 class="content-wrapper" 
@@ -46,9 +46,13 @@
                     v-if="isEditing"
                     :editingText="editingText"
                     :role="message.role"
+                    :drafts="editingDrafts"
                     @update:editingText="emit('update:editingText', $event)"
                     @save-edit="emit('save-edit', $event)"
                     @cancel-edit="emit('cancel-edit')"
+                    @files-added="emit('edit-files-added', $event)"
+                    @remove-draft="emit('edit-remove-draft', $event)"
+                    @retry-draft="emit('edit-retry-draft', $event)"
                 />
                 <template v-else>
                     <ReasoningBlock 
@@ -109,7 +113,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted } from 'vue';
 import { MdPreview } from 'md-editor-v3';
-import { Message } from '@/types';
+import { Message, AttachmentDraft } from '@/types';
 import EditArea from './EditArea.vue';
 import ReasoningBlock from './ReasoningBlock.vue';
 import MessageActions from './MessageActions.vue';
@@ -124,7 +128,8 @@ const props = defineProps<{
     message: Message,
     siblingInfo: { count: number, currentIndex: number },
     isEditing: boolean,
-    editingText: string
+    editingText: string,
+    editingDrafts: AttachmentDraft[]
 }>();
 
 const emit = defineEmits<{
@@ -133,6 +138,9 @@ const emit = defineEmits<{
     (e: 'start-edit'): void,
     (e: 'cancel-edit'): void,
     (e: 'save-edit', shouldGenerate: boolean): void,
+    (e: 'edit-files-added', files: File[]): void,
+    (e: 'edit-remove-draft', localId: string): void,
+    (e: 'edit-retry-draft', localId: string): void,
     (e: 'update:editingText', value: string): void,
     (e: 'load-config'): void
 }>();

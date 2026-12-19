@@ -1,13 +1,21 @@
 import { ref, watch } from 'vue';
 import { useConversationStore } from './stores/conversation';
 import { useMessageStore } from './stores/message';
-import { useAttachmentStore } from './stores/attachment';
+import { useAttachmentDrafts } from './useAttachmentDrafts';
 import { loadLocalConfig, updateLocalConfig } from './persistence';
 
 export function useChatEngine() {
     const conversationStore = useConversationStore();
     const messageStore = useMessageStore();
-    const attachmentStore = useAttachmentStore();
+    const {
+        drafts,
+        readyAttachmentIds,
+        hasBlockingDrafts,
+        addFiles,
+        removeDraft,
+        retryDraft,
+        clearDrafts
+    } = useAttachmentDrafts();
 
     const inputText = ref('');
     const systemPrompt = ref('');
@@ -41,8 +49,8 @@ export function useChatEngine() {
     }
 
     async function send() {
-        const attachmentIds = [...attachmentStore.readyAttachmentIds];
-        if ((!inputText.value.trim() && attachmentIds.length === 0) || messageStore.isStreaming || attachmentStore.hasBlockingDrafts) return;
+        const attachmentIds = [...readyAttachmentIds.value];
+        if ((!inputText.value.trim() && attachmentIds.length === 0) || messageStore.isStreaming || hasBlockingDrafts.value) return;
         const text = inputText.value;
         inputText.value = '';
         
@@ -69,7 +77,7 @@ export function useChatEngine() {
             sentOk = !!(await messageStore.sendMessage(text, devPrompt, attachmentIds));
         }
 
-        if (sentOk) attachmentStore.clearDrafts(); // On failure: keep drafts for a retry send
+        if (sentOk) clearDrafts(); // On failure: keep drafts for a retry send
         developerPrompt.value = ''; // Clear developer prompt after sending
     }
 
@@ -82,6 +90,10 @@ export function useChatEngine() {
         systemPrompt,
         developerPrompt,
         isPromptLibraryVisible,
+        drafts,
+        addFiles,
+        removeDraft,
+        retryDraft,
         initialize,
         navigate,
         send,

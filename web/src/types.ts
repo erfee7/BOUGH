@@ -70,7 +70,7 @@ export interface AttachmentMeta {
 
 export interface AttachmentDraft {
     localId: string;
-    file: File;
+    file?: File;
     status: 'uploading' | 'done' | 'error';
     meta?: AttachmentMeta;
     error?: string;

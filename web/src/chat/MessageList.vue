@@ -9,7 +9,11 @@
                 :siblingInfo="getSiblingInfoUtil(msg.id, messageStore.messages)"
                 :isEditing="editingMessageId === msg.id"
                 :editingText="editingText"
+                :editingDrafts="editingMessageId === msg.id ? editingDrafts : []"
                 @update:editingText="editingText = $event"
+                @edit-files-added="addEditFiles"
+                @edit-remove-draft="removeEditDraft"
+                @edit-retry-draft="retryEditDraft"
                 @switch-sibling="(direction: 'prev' | 'next') => handleSwitchSibling(msg, direction)"
                 @generate="messageStore.generateMessage(msg.id)"
                 @start-edit="startEdit(msg)"
@@ -43,9 +47,13 @@ const presetStore = usePresetStore();
 const {
     editingMessageId,
     editingText,
+    editingDrafts,
     startEdit,
     cancelEdit,
-    saveEdit
+    saveEdit,
+    addEditFiles,
+    removeEditDraft,
+    retryEditDraft
 } = useMessageEdit();
 
 const pathCost = computed(() => sumMessageCosts(messageStore.activePath));
