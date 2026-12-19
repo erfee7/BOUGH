@@ -4,8 +4,8 @@ import { Message } from '@/types';
 import { apiFetch } from '@/utils/api';
 import { useConversationStore } from './conversation';
 import { useGenerationConfigStore } from './generationConfig';
-import { getActivePath, getSiblingInfo, getMostRecentDescendantLeaf, compareMessages } from '../branchingUtils';
-import { loadLocalConfig, updateLocalConfig } from '../persistence';
+import { getActivePath, getSiblingInfo, getMostRecentDescendantLeaf, compareMessages } from '../utils/branchingUtils';
+import { loadLocalConfig, updateLocalConfig } from '../utils/persistence';
 
 export const useMessageStore = defineStore('message', () => {
     const conversationStore = useConversationStore();

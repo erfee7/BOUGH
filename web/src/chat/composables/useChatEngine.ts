@@ -1,8 +1,8 @@
 import { ref, watch } from 'vue';
-import { useConversationStore } from './stores/conversation';
-import { useMessageStore } from './stores/message';
+import { useConversationStore } from '../stores/conversation';
+import { useMessageStore } from '../stores/message';
 import { useAttachmentDrafts } from './useAttachmentDrafts';
-import { loadLocalConfig, updateLocalConfig } from './persistence';
+import { loadLocalConfig, updateLocalConfig } from '../utils/persistence';
 
 export function useChatEngine() {
     const conversationStore = useConversationStore();

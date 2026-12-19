@@ -103,12 +103,12 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue';
-import { useGenerationConfigStore } from '../stores/generationConfig';
-import { usePresetStore } from '../stores/preset';
+import { useGenerationConfigStore } from '../../stores/generationConfig';
+import { usePresetStore } from '../../stores/preset';
 import { ICONS } from '@/icons';
 import PresetModal from './PresetModal.vue';
 import ModelSelector from './ModelSelector.vue';
-import { loadLocalConfig } from '../persistence';
+import { loadLocalConfig } from '../../utils/persistence';
 
 const generationConfigStore = useGenerationConfigStore();
 const presetStore = usePresetStore();

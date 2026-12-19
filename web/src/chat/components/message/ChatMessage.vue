@@ -119,9 +119,9 @@ import ReasoningBlock from './ReasoningBlock.vue';
 import MessageActions from './MessageActions.vue';
 import MessageDetails from './MessageDetails.vue';
 import ErrorBlock from './ErrorBlock.vue';
-import AttachmentList from './AttachmentList.vue';
+import AttachmentList from '../attachments/AttachmentList.vue';
 import { ICONS } from '@/icons';
-import { handleMarkdownDblClick, handleMarkdownCopy } from '@/chat/markdownInteractions';
+import { handleMarkdownDblClick, handleMarkdownCopy } from '@/chat/utils/markdownInteractions';
 import { formatRelativeTime, formatAbsoluteTime } from '@/utils/time';
 
 const props = defineProps<{ 

@@ -46,8 +46,8 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue';
-import AttachmentDraftList from '../AttachmentDraftList.vue';
-import { useAutoResizeTextarea } from '@/chat/useAutoResizeTextarea';
+import AttachmentDraftList from '../attachments/AttachmentDraftList.vue';
+import { useAutoResizeTextarea } from '@/chat/composables/useAutoResizeTextarea';
 import { AttachmentDraft } from '@/types';
 import { ICONS } from '@/icons';
 

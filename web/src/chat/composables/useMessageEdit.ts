@@ -1,5 +1,5 @@
 import { ref } from 'vue';
-import { useMessageStore } from './stores/message';
+import { useMessageStore } from '../stores/message';
 import { useAttachmentDrafts } from './useAttachmentDrafts';
 import { Message } from '@/types';
 

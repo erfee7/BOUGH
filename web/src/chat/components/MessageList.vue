@@ -31,13 +31,13 @@
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted, nextTick } from 'vue';
 import ChatMessage from './message/ChatMessage.vue';
-import { useMessageStore } from './stores/message';
-import { useMessageEdit } from './useMessageEdit';
-import { useGenerationConfigStore } from './stores/generationConfig';
-import { usePresetStore } from './stores/preset';
-import { useMessageScroll } from './useMessageScroll';
-import { getSiblingInfo as getSiblingInfoUtil } from './branchingUtils.js';
-import { sumMessageCosts } from './costUtils';
+import { useMessageStore } from '../stores/message';
+import { useMessageEdit } from '../composables/useMessageEdit';
+import { useGenerationConfigStore } from '../stores/generationConfig';
+import { usePresetStore } from '../stores/preset';
+import { useMessageScroll } from '../composables/useMessageScroll';
+import { getSiblingInfo as getSiblingInfoUtil } from '../utils/branchingUtils';
+import { sumMessageCosts } from '../utils/costUtils';
 import type { Message } from '@/types';
 
 const messageStore = useMessageStore();

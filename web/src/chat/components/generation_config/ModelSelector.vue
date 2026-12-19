@@ -64,8 +64,8 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted, nextTick } from 'vue';
-import { useGenerationConfigStore } from '../stores/generationConfig';
-import { useModelsStore } from '../stores/models';
+import { useGenerationConfigStore } from '../../stores/generationConfig';
+import { useModelsStore } from '../../stores/models';
 import { ICONS } from '@/icons';
 
 const generationConfigStore = useGenerationConfigStore();

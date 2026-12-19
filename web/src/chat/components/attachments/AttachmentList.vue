@@ -26,7 +26,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue';
-import AttachmentPreview from '../AttachmentPreview.vue';
+import AttachmentPreview from './AttachmentPreview.vue';
 import { AttachmentMeta } from '@/types';
 import { ICONS } from '@/icons';
 import { formatFileSize } from '@/utils/format';

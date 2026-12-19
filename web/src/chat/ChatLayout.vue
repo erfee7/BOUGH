@@ -58,16 +58,16 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue';
-import Sidebar from './sidebar/Sidebar.vue';
-import NewChatArea from './NewChatArea.vue';
-import MessageList from './MessageList.vue';
-import InputArea from './InputArea.vue';
-import PromptLibraryModal from './prompts/PromptLibraryModal.vue';
-import GenerationConfigBar from './generation_config/GenerationConfigBar.vue';
+import Sidebar from './components/sidebar/Sidebar.vue';
+import NewChatArea from './components/NewChatArea.vue';
+import MessageList from './components/MessageList.vue';
+import InputArea from './components/InputArea.vue';
+import PromptLibraryModal from './components/prompts/PromptLibraryModal.vue';
+import GenerationConfigBar from './components/generation_config/GenerationConfigBar.vue';
 import SettingsModal from '@/shared/SettingsModal.vue';
 import { useConversationStore } from './stores/conversation';
 import { useMessageStore } from './stores/message';
-import { useChatEngine } from './useChatEngine';
+import { useChatEngine } from './composables/useChatEngine';
 import { useAuthStore } from '@/auth/stores/auth';
 
 const conversationStore = useConversationStore();

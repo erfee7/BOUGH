@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia';
 import { ref, watch, nextTick } from 'vue';
 import { CustomParam, GenerationPayload, GenerationPreset } from '@/types';
-import { updateLocalConfig } from '../persistence';
+import { updateLocalConfig } from '../utils/persistence';
 
 export const useGenerationConfigStore = defineStore('generationConfig', () => {
     // Module-level singleton state (in-memory only for now)

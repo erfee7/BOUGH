@@ -1,7 +1,7 @@
 import { ref, computed, onMounted, watch, type Ref } from 'vue';
 import { usePromptStore } from '@/chat/stores/prompt';
 import { Prompt } from '@/types';
-import { loadLocalConfig, updateLocalConfig } from '../persistence';
+import { loadLocalConfig, updateLocalConfig } from '../../utils/persistence';
 
 export function usePromptSelection(
     role: 'system' | 'developer', 

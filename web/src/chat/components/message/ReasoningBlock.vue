@@ -25,7 +25,7 @@
 <script setup lang="ts">
 import { MdPreview } from 'md-editor-v3';
 import { ICONS } from '@/icons';
-import { handleMarkdownDblClick, handleMarkdownCopy } from '@/chat/markdownInteractions';
+import { handleMarkdownDblClick, handleMarkdownCopy } from '@/chat/utils/markdownInteractions';
 
 defineProps<{ 
     reasoning: string,

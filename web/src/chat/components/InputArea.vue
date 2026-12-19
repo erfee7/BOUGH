@@ -80,8 +80,8 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
 import PromptSelector from './prompts/PromptSelector.vue';
-import AttachmentDraftList from './AttachmentDraftList.vue';
-import { useAutoResizeTextarea } from './useAutoResizeTextarea';
+import AttachmentDraftList from './attachments/AttachmentDraftList.vue';
+import { useAutoResizeTextarea } from '../composables/useAutoResizeTextarea';
 import { AttachmentDraft } from '@/types';
 import { ICONS } from '@/icons';
 

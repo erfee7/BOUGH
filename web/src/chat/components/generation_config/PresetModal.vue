@@ -66,8 +66,8 @@
 
 <script setup lang="ts">
 import { ref, watch } from 'vue';
-import { usePresetStore } from '../stores/preset';
-import { useGenerationConfigStore } from '../stores/generationConfig';
+import { usePresetStore } from '../../stores/preset';
+import { useGenerationConfigStore } from '../../stores/generationConfig';
 import { GenerationPreset } from '@/types';
 import { ICONS } from '@/icons';
 

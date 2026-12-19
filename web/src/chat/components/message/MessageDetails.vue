@@ -72,7 +72,7 @@
 </template>
 
 <script setup lang="ts">
-import { getMessageCost } from '../costUtils';
+import { getMessageCost } from '../../utils/costUtils';
 import { computed, ref, onUnmounted } from 'vue';
 
 const props = defineProps<{

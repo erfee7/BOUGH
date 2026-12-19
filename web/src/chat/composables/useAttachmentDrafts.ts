@@ -1,6 +1,6 @@
 import { ref, computed } from 'vue';
 import { AttachmentDraft, AttachmentMeta } from '@/types';
-import { useAttachmentStore } from './stores/attachment';
+import { useAttachmentStore } from '../stores/attachment';
 
 // Mirrors of backend caps (routers/attachments.py MAX_ATTACHMENT_SIZE,
 // routers/messages.py MAX_MESSAGE_ATTACHMENTS). Personal scale, no config endpoint —
