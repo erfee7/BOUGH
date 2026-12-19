@@ -17,12 +17,15 @@
                 @save-edit="(shouldGenerate: boolean) => saveEdit(msg, shouldGenerate)"
                 @load-config="generationConfigStore.loadFromCreationData(msg.creation_data, presetStore.presets)"
             />
+            <div v-if="messageStore.messages.length > 0" class="conversation-cost">
+                Path ${{ pathCost.toFixed(4) }} · Total ${{ totalCost.toFixed(4) }}
+            </div>
         </div>
     </div>
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onUnmounted, nextTick } from 'vue';
+import { ref, computed, watch, onUnmounted, nextTick } from 'vue';
 import ChatMessage from './message/ChatMessage.vue';
 import { useMessageStore } from './stores/message';
 import { useMessageEdit } from './useMessageEdit';
@@ -30,6 +33,7 @@ import { useGenerationConfigStore } from './stores/generationConfig';
 import { usePresetStore } from './stores/preset';
 import { useMessageScroll } from './useMessageScroll';
 import { getSiblingInfo as getSiblingInfoUtil } from './branchingUtils.js';
+import { sumMessageCosts } from './costUtils';
 import type { Message } from '@/types';
 
 const messageStore = useMessageStore();
@@ -43,6 +47,9 @@ const {
     cancelEdit,
     saveEdit
 } = useMessageEdit();
+
+const pathCost = computed(() => sumMessageCosts(messageStore.activePath));
+const totalCost = computed(() => sumMessageCosts(messageStore.messages));
 
 const emit = defineEmits<{
     (e: 'scroll-state', state: { canScrollUp: boolean; canScrollDown: boolean }): void
@@ -133,5 +140,13 @@ defineExpose({
 .messages-container::-webkit-scrollbar-thumb {
     background-color: var(--bg-tertiary);
     border-radius: 3px;
+}
+
+.conversation-cost {
+    margin-top: 12px;
+    text-align: center;
+    font-family: monospace;
+    font-size: 12px;
+    color: var(--text-muted);
 }
 </style>

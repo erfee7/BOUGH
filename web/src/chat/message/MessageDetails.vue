@@ -72,6 +72,7 @@
 </template>
 
 <script setup lang="ts">
+import { getMessageCost } from '../costUtils';
 import { computed, ref, onUnmounted } from 'vue';
 
 const props = defineProps<{
@@ -121,15 +122,7 @@ const completionTokens = computed(() => props.metadata?.completion_tokens ?? nul
 const reasoningTokens = computed(() => props.metadata?.completion_tokens_details?.reasoning_tokens ?? 0);
 
 const isByok = computed(() => props.metadata?.is_byok === true);
-const cost = computed(() => {
-    // BYOK: real spend is the upstream charge (paid directly via user's key).
-    // OR's `cost` is 0 here. Fall back to `cost` if cost_details is unexpectedly missing.
-    if (isByok.value) {
-        return props.metadata?.cost_details?.upstream_inference_cost ?? props.metadata?.cost ?? null;
-    }
-    // Non-BYOK: OR's `cost` is the post-discount amount the user actually paid OR.
-    return props.metadata?.cost ?? null;
-});
+const cost = computed(() => getMessageCost(props.metadata));
 const formattedCost = computed(() => {
     if (cost.value === null) return '0';
     // Show 6 decimal places for precise LLM costs
