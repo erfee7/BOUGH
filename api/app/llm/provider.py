@@ -80,21 +80,43 @@ def _build_content_parts(content: str | None, attachments: list[dict[str, Any]])
 def _format_history(messages_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     Strips database metadata and formats the history for the OpenAI SDK.
-    Text-only messages (the common case) stay plain strings; messages carrying
-    attachments become multimodal content arrays, text part first.
+    Handles plain text, multimodal attachment arrays, assistant tool_calls,
+    and tool result messages.
     """
     formatted = []
     for msg in messages_history:
+        role = msg["role"]
+
+        if role == "tool":
+            tool_call_id = msg.get("tool_call_id")
+            if not tool_call_id:
+                raise ValueError("Tool message is missing required 'tool_call_id'.")
+            formatted.append({
+                "role": "tool",
+                "tool_call_id": tool_call_id,
+                "content": msg["content"] or "",
+            })
+            continue
+
+        tool_calls = msg.get("tool_calls")
+        if role == "assistant" and tool_calls:
+            formatted.append({
+                "role": "assistant",
+                "content": msg["content"] or None,
+                "tool_calls": tool_calls,
+            })
+            continue
+
         # .get(): titler-built payloads lack the "attachments" key entirely
         attachments = msg.get("attachments") or []
         if attachments:
             formatted.append({
-                "role": msg["role"],
+                "role": role,
                 "content": _build_content_parts(msg["content"], attachments)
             })
         else:
             formatted.append({
-                "role": msg["role"],
+                "role": role,
                 "content": msg["content"] or ""
             })
     return formatted
@@ -103,6 +125,7 @@ async def generate_stream(
     messages_history: list[dict[str, Any]], 
     model: str | None = None,
     parameters: dict[str, Any] | None = None,
+    tools: list[dict[str, Any]] | None = None,
     client: AsyncOpenAI | None = None
 ) -> AsyncGenerator[dict[str, Any], None]:
     """
@@ -114,6 +137,7 @@ async def generate_stream(
     Yields:
         {"type": "token", "content": "..."} for text chunks.
         {"type": "reasoning", "content": "..."} for reasoning chunks.
+        {"type": "tool_calls", "tool_calls": [...]} if the model invoked tools.
         {"type": "done", "metadata": {...}} at the end of the stream.
         {"type": "error", "error_data": {...}} if an exception occurs.
     """
@@ -126,16 +150,21 @@ async def generate_stream(
     logger.info("Dispatching request to LLM provider (Model: %s, Messages: %d)", target_model, len(formatted_history))
     
     usage_metadata = {}
+    tool_calls_by_index: dict[int, dict[str, Any]] = {}
     
     try:
+        create_kwargs: dict[str, Any] = {
+            "model": target_model,
+            "messages": formatted_history,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "extra_body": parameters or None,
+        }
+        if tools:
+            create_kwargs["tools"] = tools
+
         # stream_options={"include_usage": True} is critical to get the final cost chunk
-        stream = await active_client.chat.completions.create(
-            model=target_model,
-            messages=formatted_history,
-            stream=True,
-            stream_options={"include_usage": True},
-            extra_body=parameters or None
-        )
+        stream = await active_client.chat.completions.create(**create_kwargs)
         
         try:
             async for chunk in stream:
@@ -146,16 +175,40 @@ async def generate_stream(
                     delta_dict = chunk.choices[0].delta.model_dump()
                     content = delta_dict.get('content')
                     reasoning = delta_dict.get('reasoning') or delta_dict.get('reasoning_content')
+                    delta_tool_calls = delta_dict.get('tool_calls')
                     
                     if content:
                         yield {"type": "token", "content": content}
                     if reasoning:
                         yield {"type": "reasoning", "content": reasoning}
+                    if delta_tool_calls:
+                        for tc in delta_tool_calls:
+                            idx = tc.get("index", 0)
+                            if idx not in tool_calls_by_index:
+                                tool_calls_by_index[idx] = {
+                                    "id": "",
+                                    "type": "function",
+                                    "function": {"name": "", "arguments": ""},
+                                }
+                            entry = tool_calls_by_index[idx]
+                            if tc.get("id"):
+                                entry["id"] = tc["id"]
+                            if tc.get("type"):
+                                entry["type"] = tc["type"]
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                entry["function"]["name"] += fn["name"]
+                            if fn.get("arguments"):
+                                entry["function"]["arguments"] += fn["arguments"]
         finally:
             # Explicitly close the OpenAI AsyncStream to drop the HTTP connection immediately.
             # This triggers GeneratorExit unwinding when cancelled from the outside.
             await stream.close()
                 
+        if tool_calls_by_index:
+            assembled = [tool_calls_by_index[i] for i in sorted(tool_calls_by_index)]
+            yield {"type": "tool_calls", "tool_calls": assembled}
+
         # If the loop finishes without exception, yield done exactly once
         yield {"type": "done", "metadata": usage_metadata}
                 

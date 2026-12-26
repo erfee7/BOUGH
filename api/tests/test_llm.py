@@ -80,6 +80,37 @@ async def mock_stream_no_usage():
     chunk1 = MagicMock(choices=[choice1], usage=None)
     yield chunk1
 
+async def mock_stream_tool_calls():
+    """Simulates a stream emitting reasoning, fragmented parallel tool calls, and usage."""
+    chunks_data = [
+        {"content": None, "reasoning": "Let me check both.", "tool_calls": None},
+        {
+            "content": None,
+            "reasoning": None,
+            "tool_calls": [
+                {"index": 0, "id": "call_1", "type": "function", "function": {"name": "web_search", "arguments": '{"q":'}},
+            ],
+        },
+        {
+            "content": None,
+            "reasoning": None,
+            "tool_calls": [
+                {"index": 0, "id": None, "type": None, "function": {"name": None, "arguments": ' "3.13"}'}},
+                {"index": 1, "id": "call_2", "type": "function", "function": {"name": "web_search", "arguments": '{"q": "3.14"}'}},
+            ],
+        },
+    ]
+    for data in chunks_data:
+        choice = MagicMock()
+        choice.delta.model_dump.return_value = data
+        yield MagicMock(choices=[choice], usage=None)
+
+    usage_choice = MagicMock()
+    usage_choice.delta.model_dump.return_value = {"content": None, "reasoning": None, "tool_calls": None}
+    usage = MagicMock()
+    usage.model_dump.return_value = _TEST_METADATA
+    yield MagicMock(choices=[usage_choice], usage=usage)
+
 # --- Tests ---
 
 @pytest.mark.asyncio
@@ -295,7 +326,6 @@ async def test_generate_stream_assembles_image_content():
     b64 = base64.b64encode(PNG_BYTES).decode("utf-8")
     assert content[1] == {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}
 
-
 @pytest.mark.asyncio
 async def test_generate_stream_assembles_pdf_content():
     """PDFs use the file content type with filename and data-URI file_data."""
@@ -312,7 +342,6 @@ async def test_generate_stream_assembles_pdf_content():
     b64 = base64.b64encode(PDF_BYTES).decode("utf-8")
     assert content[0] == {"type": "text", "text": "Summarize this"}
     assert content[1] == {"type": "file", "file": {"filename": "doc.pdf", "file_data": f"data:application/pdf;base64,{b64}"}}
-
 
 @pytest.mark.asyncio
 async def test_generate_stream_attachment_only_omits_text_part():
@@ -340,4 +369,97 @@ async def test_generate_stream_unknown_mime_raises():
         async for _ in generate_stream(messages_history=history, model="test-model", client=mock_client):
             pass
 
+    mock_client.chat.completions.create.assert_not_called()
+
+@pytest.mark.asyncio
+async def test_generate_stream_passes_tools_only_when_non_empty():
+    """tools kwarg is forwarded when non-empty and omitted when empty."""
+    tool_schema = [{"type": "function", "function": {"name": "web_search", "description": "Search", "parameters": {}}}]
+
+    mock_client = AsyncMock()
+    mock_client.chat.completions.create = AsyncMock(return_value=MockAsyncStream(mock_stream_no_usage()))
+
+    async for _ in generate_stream(
+        messages_history=[{"role": "user", "content": "Hi"}],
+        model="test-model",
+        tools=tool_schema,
+        client=mock_client,
+    ):
+        pass
+
+    assert mock_client.chat.completions.create.call_args.kwargs["tools"] == tool_schema
+
+    # Empty list should omit 'tools' from the SDK call completely
+    mock_client.chat.completions.create = AsyncMock(return_value=MockAsyncStream(mock_stream_no_usage()))
+    async for _ in generate_stream(
+        messages_history=[{"role": "user", "content": "Hi"}],
+        model="test-model",
+        tools=[],
+        client=mock_client,
+    ):
+        pass
+
+    assert "tools" not in mock_client.chat.completions.create.call_args.kwargs
+
+@pytest.mark.asyncio
+async def test_generate_stream_assembles_parallel_tool_calls():
+    """Fragmented delta.tool_calls across multiple chunks and indices assemble cleanly before done."""
+    mock_client = AsyncMock()
+    mock_client.chat.completions.create = AsyncMock(return_value=MockAsyncStream(mock_stream_tool_calls()))
+
+    events = []
+    async for event in generate_stream(
+        messages_history=[{"role": "user", "content": "Compare"}],
+        model="test-model",
+        client=mock_client,
+    ):
+        events.append(event)
+
+    assert events == [
+        {"type": "reasoning", "content": "Let me check both."},
+        {
+            "type": "tool_calls",
+            "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "web_search", "arguments": '{"q": "3.13"}'}},
+                {"id": "call_2", "type": "function", "function": {"name": "web_search", "arguments": '{"q": "3.14"}'}},
+            ],
+        },
+        {"type": "done", "metadata": _TEST_METADATA},
+    ]
+
+@pytest.mark.asyncio
+async def test_generate_stream_formats_tool_history():
+    """Assistant tool_calls and role='tool' messages serialize into OpenAI wire format."""
+    mock_client = AsyncMock()
+    mock_client.chat.completions.create = AsyncMock(return_value=MockAsyncStream(mock_stream_no_usage()))
+
+    calls = [{"id": "call_1", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]
+    history = [
+        {"role": "user", "content": "Search"},
+        {"role": "assistant", "content": "", "tool_calls": calls},
+        {"role": "tool", "tool_call_id": "call_1", "content": "Result 1"},
+        {"role": "assistant", "content": "Let me check one more.", "tool_calls": calls},
+        {"role": "tool", "tool_call_id": "call_2", "content": "Result 2"},
+    ]
+
+    async for _ in generate_stream(messages_history=history, model="test-model", client=mock_client):
+        pass
+
+    sent = mock_client.chat.completions.create.call_args.kwargs["messages"]
+    assert sent[1] == {"role": "assistant", "content": None, "tool_calls": calls}
+    assert sent[2] == {"role": "tool", "tool_call_id": "call_1", "content": "Result 1"}
+    assert sent[3] == {"role": "assistant", "content": "Let me check one more.", "tool_calls": calls}
+    assert sent[4] == {"role": "tool", "tool_call_id": "call_2", "content": "Result 2"}
+
+@pytest.mark.asyncio
+async def test_generate_stream_tool_message_missing_id_raises():
+    """A tool message without tool_call_id is an internal error: ValueError escapes before calling provider."""
+    mock_client = AsyncMock()
+    history = [{"role": "tool", "content": "orphan result"}]
+
+    with pytest.raises(ValueError) as exc_info:
+        async for _ in generate_stream(messages_history=history, model="test-model", client=mock_client):
+            pass
+
+    assert "tool_call_id" in str(exc_info.value)
     mock_client.chat.completions.create.assert_not_called()
