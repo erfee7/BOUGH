@@ -118,3 +118,7 @@ class AttachmentResponse(BaseModel):
     mime_type: str
     filename: str
     size: int
+
+class ToolResponse(BaseModel):
+    name: str
+    description: str
