@@ -126,6 +126,7 @@ async def generate_stream(
     model: str | None = None,
     parameters: dict[str, Any] | None = None,
     tools: list[dict[str, Any]] | None = None,
+    tool_choice: Any = None,
     client: AsyncOpenAI | None = None
 ) -> AsyncGenerator[dict[str, Any], None]:
     """
@@ -162,6 +163,9 @@ async def generate_stream(
         }
         if tools:
             create_kwargs["tools"] = tools
+
+        if tool_choice is not None:
+            create_kwargs["tool_choice"] = tool_choice
 
         # stream_options={"include_usage": True} is critical to get the final cost chunk
         stream = await active_client.chat.completions.create(**create_kwargs)

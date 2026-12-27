@@ -120,7 +120,7 @@ async def test_generate_message_endpoint(mock_pool):
     
     # Action: Call API
     with patch('app.routers.messages.get_pool', return_value=mock_pool):
-        with patch('app.routers.messages.stream_manager.start_stream') as mock_start:
+        with patch('app.routers.messages.turn_runner.start_turn') as mock_start:
             async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 payload = {"model": "test-model", "parameters": {"temperature": 0.5}}
                 response = await client.post(f"/api/chat/messages/{user_msg_id}/generate", json=payload)
@@ -142,15 +142,16 @@ async def test_generate_message_endpoint(mock_pool):
                 assert conv['active_leaf_id'] == asst_id
                 assert conv['updated_at'] > conv['created_at']
                 
-                # Verify stream manager was called
+                # Verify runner was called
                 mock_start.assert_called_once()
                 
                 # call_args[0] is the tuple of positional arguments
                 args = mock_start.call_args[0]
-                assert args[0] == asst_id  # The assistant message ID
+                assert args[0] == conv_id  # The conversation ID
+                assert args[1] == asst_id  # The assistant message ID
                 
                 # The second argument is the history list for generation
-                history = args[1]
+                history = args[2]
                 assert len(history) == 2  # root, user; no assistant
                 assert history[0]['role'] == 'system'
                 assert history[1]['role'] == 'user'
@@ -159,6 +160,7 @@ async def test_generate_message_endpoint(mock_pool):
                 kwargs = mock_start.call_args.kwargs
                 assert kwargs['model'] == "test-model"
                 assert kwargs['parameters'] == {"temperature": 0.5}
+                assert kwargs['tools'] == []
 
 @pytest.mark.asyncio
 async def test_generate_message_parent_not_complete(mock_pool):
@@ -174,7 +176,7 @@ async def test_generate_message_parent_not_complete(mock_pool):
     )
     
     with patch('app.routers.messages.get_pool', return_value=mock_pool):
-        with patch('app.routers.messages.stream_manager.start_stream') as mock_start:
+        with patch('app.routers.messages.turn_runner.start_turn') as mock_start:
             async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 payload = {}
                 response = await client.post(f"/api/chat/messages/{pending_user_msg}/generate", json=payload)
@@ -209,7 +211,7 @@ async def test_generate_message_strips_reserved_parameters(mock_pool):
     )
 
     with patch('app.routers.messages.get_pool', return_value=mock_pool):
-        with patch('app.routers.messages.stream_manager.start_stream') as mock_start:
+        with patch('app.routers.messages.turn_runner.start_turn') as mock_start:
             async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 payload = {
                     "model": "test-model",
@@ -218,7 +220,8 @@ async def test_generate_message_strips_reserved_parameters(mock_pool):
                         "model": "evil-model",
                         "messages": [{"role": "system", "content": "hacked"}],
                         "stream": False,
-                        "stream_options": {}
+                        "stream_options": {},
+                        "tools": [{"type": "function"}]
                     }
                 }
                 response = await client.post(f"/api/chat/messages/{user_msg_id}/generate", json=payload)
@@ -255,7 +258,7 @@ async def test_stream_message_endpoint_complete():
             # Parse the SSE chunks
             lines = response.text.strip().split("\n\n")
             assert len(lines) == 2
-            assert lines[0] == f'data: {json.dumps({"type": "done", "content": finished_msg, "reasoning": finished_reasoning, "metadata": {"tokens": 5}})}'
+            assert lines[0] == f'data: {json.dumps({"type": "done", "message_id": str(mock_msg['id']), "content": finished_msg, "reasoning": finished_reasoning, "metadata": {"tokens": 5}})}'
             assert lines[1] == "data: [DONE]"
 
 @pytest.mark.asyncio
@@ -311,7 +314,7 @@ async def test_generate_message_parent_canceled(mock_pool):
     )
     
     with patch('app.routers.messages.get_pool', return_value=mock_pool):
-        with patch('app.routers.messages.stream_manager.start_stream') as mock_start:
+        with patch('app.routers.messages.turn_runner.start_turn') as mock_start:
             async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 payload = {}
                 response = await client.post(f"/api/chat/messages/{canceled_user_msg}/generate", json=payload)
@@ -361,7 +364,7 @@ async def test_stream_message_endpoint_canceled():
             assert response.status_code == 200
             lines = response.text.strip().split("\n\n")
             assert len(lines) == 2
-            assert lines[0] == f'data: {json.dumps({"type": "canceled", "content": "Partial gen", "reasoning": "Partial think"})}'
+            assert lines[0] == f'data: {json.dumps({"type": "canceled", "message_id": str(mock_msg['id']), "content": "Partial gen", "reasoning": "Partial think"})}'
             assert lines[1] == "data: [DONE]"
 
 @pytest.mark.asyncio
@@ -379,7 +382,7 @@ async def test_stream_message_endpoint_error():
             assert response.status_code == 200
             lines = response.text.strip().split("\n\n")
             assert len(lines) == 2
-            assert lines[0] == f'data: {json.dumps({"type": "error", "content": "Partial gen", "reasoning": "Partial think", "error_data": _TEST_ERROR_DATA})}'
+            assert lines[0] == f'data: {json.dumps({"type": "error", "message_id": str(mock_msg['id']), "content": "Partial gen", "reasoning": "Partial think", "error_data": _TEST_ERROR_DATA})}'
             assert lines[1] == "data: [DONE]"
 
 @pytest.mark.asyncio

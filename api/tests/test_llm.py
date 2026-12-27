@@ -402,6 +402,30 @@ async def test_generate_stream_passes_tools_only_when_non_empty():
     assert "tools" not in mock_client.chat.completions.create.call_args.kwargs
 
 @pytest.mark.asyncio
+async def test_generate_stream_passes_tool_choice_only_when_set():
+    """tool_choice kwarg is forwarded when set and omitted when None."""
+    mock_client = AsyncMock()
+    mock_client.chat.completions.create = AsyncMock(return_value=MockAsyncStream(mock_stream_no_usage()))
+
+    async for _ in generate_stream(
+        messages_history=[{"role": "user", "content": "Hi"}],
+        model="test-model",
+        tool_choice="none",
+        client=mock_client,
+    ):
+        pass
+    assert mock_client.chat.completions.create.call_args.kwargs["tool_choice"] == "none"
+
+    mock_client.chat.completions.create = AsyncMock(return_value=MockAsyncStream(mock_stream_no_usage()))
+    async for _ in generate_stream(
+        messages_history=[{"role": "user", "content": "Hi"}],
+        model="test-model",
+        client=mock_client,
+    ):
+        pass
+    assert "tool_choice" not in mock_client.chat.completions.create.call_args.kwargs
+
+@pytest.mark.asyncio
 async def test_generate_stream_assembles_parallel_tool_calls():
     """Fragmented delta.tool_calls across multiple chunks and indices assemble cleanly before done."""
     mock_client = AsyncMock()
