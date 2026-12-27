@@ -9,7 +9,8 @@ from app.db.connection import get_pool
 from app.db import conversations as db_conversations
 from app.db import messages as db_messages
 from app.db import attachments as db_attachments
-from app.core import stream_manager
+from app.core import stream_manager, turn_runner
+from app.tools.registry import registry as tool_registry
 from app.schemas.chat import (
     MessageAppendRequest,
     MessageGenerateRequest,
@@ -21,7 +22,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix = "/api/chat", tags = ["messages"])
 
 # Request fields controlled by server; clients cannot override them via the parameters bag
-RESERVED_PARAMETERS = {"model", "messages", "stream", "stream_options"}
+RESERVED_PARAMETERS = {"model", "messages", "stream", "stream_options", "tools"}
 
 # Maximum number of attachments a single message may reference
 MAX_MESSAGE_ATTACHMENTS = 8
@@ -98,6 +99,15 @@ async def append_message(parent_id: uuid.UUID, payload: MessageAppendRequest):
 @router.post("/messages/{parent_id}/generate", response_model = MessageResponse)
 async def generate_message(parent_id: uuid.UUID, payload: MessageGenerateRequest):
     """Triggers LLM generation for an assistant message based on the parent's history."""
+    # Validate requested tools before acquiring a DB connection
+    if len(set(payload.tools)) != len(payload.tools):
+        raise HTTPException(status_code = 400, detail = "Duplicate tool names are not allowed.")
+    if payload.tools:
+        try:
+            tool_registry.get_openai_schemas(payload.tools)
+        except ValueError as e:
+            raise HTTPException(status_code = 400, detail = str(e))
+
     pool = get_pool()
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -107,6 +117,9 @@ async def generate_message(parent_id: uuid.UUID, payload: MessageGenerateRequest
 
             if p_msg_record['status'] not in ['complete', 'canceled']:
                 raise HTTPException(status_code = 400, detail = "Parent message must be 'complete' or 'canceled' to generate a response.")
+
+            if p_msg_record['role'] == 'assistant' and p_msg_record.get('tool_calls'):
+                raise HTTPException(status_code = 400, detail = "Cannot generate directly after an assistant message with unanswered tool calls.")
                 
             conversation_id = p_msg_record['conversation_id']
             target_model = payload.model or os.getenv("DEFAULT_MODEL", "openrouter/free")
@@ -119,11 +132,13 @@ async def generate_message(parent_id: uuid.UUID, payload: MessageGenerateRequest
                 logger.warning("Stripped reserved generation parameters: %s", sorted(stripped_keys))
             parameters = {k: v for k, v in raw_parameters.items() if k not in RESERVED_PARAMETERS}
             
-            creation_data = {
+            creation_data: dict = {
                 "source": "model",
                 "model": target_model,
                 "parameters": parameters
             }
+            if payload.tools:
+                creation_data["tools"] = payload.tools
             
             # Create the empty assistant message
             assistant_msg_id = await db_messages.create_message(
@@ -144,14 +159,21 @@ async def generate_message(parent_id: uuid.UUID, payload: MessageGenerateRequest
             # Fetch history from the new assistant message (walks up to root)
             history = await db_messages.fetch_message_history(parent_id, conn = conn)
             
-    # Trigger background stream OUTSIDE the transaction so the DB is guaranteed committed first
-    stream_manager.start_stream(assistant_msg_id, history, model = target_model, parameters = parameters)
+    # Trigger background turn OUTSIDE the transaction so the DB is guaranteed committed first
+    turn_runner.start_turn(
+        conversation_id,
+        assistant_msg_id,
+        history,
+        model = target_model,
+        parameters = parameters,
+        tools = payload.tools,
+    )
     
     return MessageResponse.model_validate(assistant_msg_record)
 
 @router.get("/messages/{message_id}/stream")
 async def stream_message(message_id: uuid.UUID):
-    """SSE endpoint for streaming message generation. Handles reconnections."""
+    """SSE endpoint for streaming turn execution. Handles reconnections."""
     
     # Check DB first for current status - do this BEFORE creating StreamingResponse
     msg = await db_messages.fetch_message(message_id)
@@ -159,27 +181,37 @@ async def stream_message(message_id: uuid.UUID):
         raise HTTPException(status_code=404, detail="Message not found")
     
     async def event_generator():
-        if msg['status'] == 'complete':
-            yield _format_sse({"type": "done", "content": msg['content'], "reasoning": msg['reasoning'], "metadata": msg['metadata']})
-            yield "data: [DONE]\n\n"
-            return
-            
-        if msg['status'] == 'error':
-            yield _format_sse({"type": "error", "content": msg['content'], "reasoning": msg['reasoning'], "error_data": msg['error_data']})
-            yield "data: [DONE]\n\n"
-            return
+        if not stream_manager.has_active_run(message_id):
+            if msg['status'] == 'complete':
+                done_payload: dict = {
+                    "type": "done",
+                    "message_id": str(message_id),
+                    "content": msg['content'],
+                    "reasoning": msg['reasoning'],
+                    "metadata": msg['metadata'],
+                }
+                if msg.get('tool_calls'):
+                    done_payload["tool_calls"] = msg['tool_calls']
+                yield _format_sse(done_payload)
+                yield "data: [DONE]\n\n"
+                return
+                
+            if msg['status'] == 'error':
+                yield _format_sse({"type": "error", "message_id": str(message_id), "content": msg['content'], "reasoning": msg['reasoning'], "error_data": msg['error_data']})
+                yield "data: [DONE]\n\n"
+                return
 
-        if msg['status'] == 'canceled':
-            yield _format_sse({"type": "canceled", "content": msg['content'], "reasoning": msg['reasoning']})
-            yield "data: [DONE]\n\n"
-            return
+            if msg['status'] == 'canceled':
+                yield _format_sse({"type": "canceled", "message_id": str(message_id), "content": msg['content'], "reasoning": msg['reasoning']})
+                yield "data: [DONE]\n\n"
+                return
         
-        # If pending or streaming, hook into the stream manager
+        # Active run (or pending/streaming): hook into the stream manager
         async for event in stream_manager.get_stream(message_id):
             if event is None:
                 break
             yield _format_sse(event)
-            if event.get("type") in ["done", "error"]:
+            if event.get("type") == "run_done":
                 break
                 
         # Stream manager finished, send final terminator
@@ -189,7 +221,7 @@ async def stream_message(message_id: uuid.UUID):
 
 @router.post("/messages/{message_id}/cancel")
 async def cancel_message(message_id: uuid.UUID):
-    """Requests cancellation for an active stream. Idempotent."""
+    """Requests cancellation for an active run. Idempotent."""
     msg = await db_messages.fetch_message(message_id)
     if not msg:
         raise HTTPException(status_code=404, detail="Message not found")

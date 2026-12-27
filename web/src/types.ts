@@ -8,10 +8,12 @@ export interface ConversationSummary {
 export interface Message {
     id: string;
     parent_id: string | null;
-    role: 'system' | 'developer' | 'user' | 'assistant';
+    role: 'system' | 'developer' | 'user' | 'assistant' | 'tool';
     content: string | null;
     reasoning?: string | null;
     attachments?: AttachmentMeta[];
+    tool_calls?: ToolCall[] | null;
+    tool_call_id?: string | null;
     status: 'pending' | 'streaming' | 'complete' | 'error' | 'canceled';
     creation_data?: any;
     error_data?: any;
@@ -38,6 +40,7 @@ export interface CustomParam {
 export interface GenerationPayload {
     model?: string;
     parameters?: Record<string, unknown>;
+    tools?: string[];
 }
 
 export interface GenerationPreset {
@@ -74,4 +77,18 @@ export interface AttachmentDraft {
     status: 'uploading' | 'done' | 'error';
     meta?: AttachmentMeta;
     error?: string;
+}
+
+export interface ToolCall {
+    id: string;
+    type: 'function';
+    function: {
+        name: string;
+        arguments: string;
+    };
+}
+
+export interface ToolInfo {
+    name: string;
+    description: string;
 }

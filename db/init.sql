@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS messages (
     content TEXT,
     reasoning TEXT, -- Stores the reasoning/thinking process from LLMs
     attachments JSONB NOT NULL DEFAULT '[]', -- Metadata array referencing standalone blobs: [{"id", "mime_type", "filename", "size"}]
+    tool_calls JSONB, -- Populated on role='assistant' messages; tool call requests (OpenAI wire shape)
+    tool_call_id TEXT, -- Populated on role='tool' messages; matches an id in the preceding assistant's tool_calls
     status TEXT NOT NULL CHECK (status IN ('pending', 'streaming', 'complete', 'error', 'canceled')),
     error_data JSONB,   -- Stores raw provider error if status = 'error'
     metadata JSONB,     -- Stores generation stats/costs if status = 'complete'

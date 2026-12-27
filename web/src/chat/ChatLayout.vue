@@ -27,6 +27,9 @@
                     @files-added="addFiles"
                     @remove-draft="removeDraft"
                     @retry-draft="retryDraft"
+                    :availableTools="toolsStore.tools"
+                    :enabledTools="toolsStore.enabledTools"
+                    @toggle-tool="toolsStore.toggleTool"
                     @send="send"
                     @cancel="cancel"
                     @openLibrary="isPromptLibraryVisible = true"
@@ -67,11 +70,13 @@ import GenerationConfigBar from './components/generation_config/GenerationConfig
 import SettingsModal from '@/shared/SettingsModal.vue';
 import { useConversationStore } from './stores/conversation';
 import { useMessageStore } from './stores/message';
+import { useToolsStore } from './stores/tools';
 import { useChatEngine } from './composables/useChatEngine';
 import { useAuthStore } from '@/auth/stores/auth';
 
 const conversationStore = useConversationStore();
 const messageStore = useMessageStore();
+const toolsStore = useToolsStore();
 const authStore = useAuthStore();
 
 // The single engine instance: the composer is shell-level chrome, so its
@@ -120,6 +125,7 @@ function handleLogout() {
 
 onMounted(() => {
     initialize();
+    toolsStore.fetchTools();
 });
 </script>
 

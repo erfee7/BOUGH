@@ -14,6 +14,12 @@
                 <button @click="toggleDevPrompt" class="btn-icon toggle-dev-btn" :class="{ 'active': showDevPrompt }" title="Toggle Developer Prompt">
                     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" v-html="ICONS.terminal"></svg>
                 </button>
+                <ToolSelector
+                    v-if="availableTools.length > 0"
+                    :availableTools="availableTools"
+                    :enabledTools="enabledTools"
+                    @toggle-tool="emit('toggle-tool', $event)"
+                />
                 <button @click="fileInputRef?.click()" class="btn-icon" title="Attach files">
                     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" v-html="ICONS.paperclip"></svg>
                 </button>
@@ -80,15 +86,18 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
 import PromptSelector from './prompts/PromptSelector.vue';
+import ToolSelector from './ToolSelector.vue';
 import AttachmentDraftList from './attachments/AttachmentDraftList.vue';
 import { useAutoResizeTextarea } from '../composables/useAutoResizeTextarea';
-import { AttachmentDraft } from '@/types';
+import { AttachmentDraft, ToolInfo } from '@/types';
 import { ICONS } from '@/icons';
 
 const props = defineProps<{ 
     modelValue: string, 
     isStreaming: boolean,
     developerPrompt: string,
+    availableTools: ToolInfo[],
+    enabledTools: string[]
     drafts: AttachmentDraft[],
     showScrollNav: boolean,
     canScrollUp: boolean,
@@ -101,6 +110,7 @@ const emit = defineEmits<{
     (e: 'send'): void,
     (e: 'cancel'): void,
     (e: 'openLibrary'): void,
+    (e: 'toggle-tool', name: string): void
     (e: 'files-added', files: File[]): void,
     (e: 'remove-draft', localId: string): void,
     (e: 'retry-draft', localId: string): void,

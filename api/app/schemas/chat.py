@@ -36,6 +36,7 @@ class MessageAppendRequest(BaseModel):
 class MessageGenerateRequest(BaseModel):
     model: str | None = None
     parameters: dict | None = None
+    tools: list[str] = []
 
 class PromptCreateRequest(BaseModel):
     name: str
@@ -68,6 +69,8 @@ class MessageResponse(BaseModel):
     content: str | None = None
     reasoning: str | None = None
     attachments: list[dict] = []
+    tool_calls: list[dict] | None = None
+    tool_call_id: str | None = None
     status: str
     error_data: dict | None = None
     creation_data: dict | None = None
@@ -115,3 +118,7 @@ class AttachmentResponse(BaseModel):
     mime_type: str
     filename: str
     size: int
+
+class ToolResponse(BaseModel):
+    name: str
+    description: str

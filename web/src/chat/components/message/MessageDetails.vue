@@ -6,6 +6,28 @@
             Message edited by user. Metadata is not available.
         </div>
 
+        <!-- Tool execution metadata -->
+        <template v-else-if="creationData?.source === 'tool'">
+            <div class="detail-row" v-if="toolName">
+                <span class="detail-label">Tool</span>
+                <span class="detail-value">{{ toolName }}</span>
+            </div>
+
+            <div class="detail-row" v-if="executionTime !== null">
+                <span class="detail-label">Duration</span>
+                <span class="detail-value">{{ executionTime.toFixed(2) }}s</span>
+            </div>
+
+            <div class="detail-row" v-if="toolMetadataChips.length > 0">
+                <span class="detail-label">Metadata</span>
+                <div class="param-chips">
+                    <span v-for="chip in toolMetadataChips" :key="chip.label" class="param-chip">
+                        {{ chip.label }}: {{ chip.value }}
+                    </span>
+                </div>
+            </div>
+        </template>
+
         <!-- Normal stats layout -->
         <template v-else>
             <!-- Model -->
@@ -31,6 +53,16 @@
                 <div class="param-chips">
                     <span v-for="chip in parameterChips" :key="chip.label" class="param-chip">
                         {{ chip.label }}: {{ chip.value }}
+                    </span>
+                </div>
+            </div>
+
+            <!-- Enabled Tools -->
+            <div class="detail-row" v-if="enabledTools.length > 0">
+                <span class="detail-label">Tools</span>
+                <div class="param-chips">
+                    <span v-for="tool in enabledTools" :key="tool" class="param-chip">
+                        {{ tool }}
                     </span>
                 </div>
             </div>
@@ -82,6 +114,22 @@ const props = defineProps<{
 }>();
 
 const model = computed(() => props.creationData?.model);
+const enabledTools = computed<string[]>(() => {
+    const tools = props.creationData?.tools;
+    return Array.isArray(tools) ? tools : [];
+});
+
+const toolName = computed(() => props.creationData?.tool_name ?? null);
+const executionTime = computed(() => props.metadata?.server_metrics?.execution_time ?? null);
+const toolMetadataChips = computed(() => {
+    if (!props.metadata || typeof props.metadata !== 'object') return [];
+    return Object.entries(props.metadata)
+        .filter(([key]) => key !== 'server_metrics')
+        .map(([key, value]) => ({
+            label: key,
+            value: JSON.stringify(value)
+        }));
+});
 
 const emit = defineEmits<{
     (e: 'load-config'): void
