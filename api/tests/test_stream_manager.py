@@ -104,6 +104,7 @@ async def test_done_clears_catch_up_buffer():
 
         _, events = await asyncio.gather(finish(), collect_events(gen))
         assert events == [
+            {"type": "done", "message_id": str(msg1), "metadata": {}, "content": "first"},
             {"type": "catch_up", "message_id": str(msg2), "content": "second", "reasoning": ""},
             {"type": "run_done"},
         ]
@@ -135,3 +136,67 @@ async def test_get_stream_unknown_message_returns_immediately():
     """Listening to a non-existent run yields nothing."""
     events = await collect_events(stream_manager.get_stream(uuid.uuid4()))
     assert events == []
+
+@pytest.mark.asyncio
+async def test_milestones_replay_before_catch_up_and_live_events():
+    """Late joiners receive prior milestones in order, then active catch-up, then live events."""
+    asst1 = uuid.uuid4()
+    tool1 = uuid.uuid4()
+    asst2 = uuid.uuid4()
+    run = stream_manager.create_run(asst1)
+
+    try:
+        # Live client connects from the start
+        live_task = asyncio.create_task(collect_events(stream_manager.get_stream(asst1)))
+        await asyncio.sleep(0)
+
+        # Step 1: assistant_1 streams, emits tool_calls, finishes
+        tc_payload = [{"id": "call_1", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]
+        stream_manager.publish(run, {"type": "reasoning", "message_id": str(asst1), "content": "thinking"})
+        stream_manager.publish(run, {"type": "token", "message_id": str(asst1), "content": "checking"})
+        stream_manager.publish(run, {"type": "tool_calls", "message_id": str(asst1), "tool_calls": tc_payload})
+        stream_manager.publish(run, {"type": "done", "message_id": str(asst1), "metadata": {"tokens": 10}})
+
+        # Step 2: tool_1 created and finishes with its own content
+        stream_manager.register_message(run, tool1)
+        tool_msg = {"id": str(tool1), "role": "tool", "status": "pending"}
+        stream_manager.publish(run, {"type": "message_created", "message": tool_msg})
+        stream_manager.publish(run, {"type": "done", "message_id": str(tool1), "content": "search result", "metadata": {}})
+
+        # Step 3: assistant_2 created and starts streaming
+        stream_manager.register_message(run, asst2)
+        asst2_msg = {"id": str(asst2), "role": "assistant", "status": "pending"}
+        stream_manager.publish(run, {"type": "message_created", "message": asst2_msg})
+        stream_manager.publish(run, {"type": "token", "message_id": str(asst2), "content": "Hello "})
+
+        # Late client joins mid-assistant_2
+        late_task = asyncio.create_task(collect_events(stream_manager.get_stream(asst1)))
+        await asyncio.sleep(0)
+
+        # Live tail
+        stream_manager.publish(run, {"type": "token", "message_id": str(asst2), "content": "world"})
+        stream_manager.publish(run, {"type": "done", "message_id": str(asst2), "metadata": {}})
+        stream_manager.publish(run, {"type": "run_done"})
+        stream_manager.close_run(run)
+
+        live_events, late_events = await asyncio.gather(live_task, late_task)
+
+        # Live client received the lean done event (no duplicated buffered text)
+        asst1_live_done = next(e for e in live_events if e.get("type") == "done" and e.get("message_id") == str(asst1))
+        assert "content" not in asst1_live_done
+        assert "reasoning" not in asst1_live_done
+
+        # Late client gets milestones -> catch_up -> live tail in exact order
+        assert late_events == [
+            {"type": "tool_calls", "message_id": str(asst1), "tool_calls": tc_payload},
+            {"type": "done", "message_id": str(asst1), "metadata": {"tokens": 10}, "content": "checking", "reasoning": "thinking"},
+            {"type": "message_created", "message": tool_msg},
+            {"type": "done", "message_id": str(tool1), "content": "search result", "metadata": {}},
+            {"type": "message_created", "message": asst2_msg},
+            {"type": "catch_up", "message_id": str(asst2), "content": "Hello ", "reasoning": ""},
+            {"type": "token", "message_id": str(asst2), "content": "world"},
+            {"type": "done", "message_id": str(asst2), "metadata": {}},
+            {"type": "run_done"},
+        ]
+    finally:
+        stream_manager.close_run(run)

@@ -12,6 +12,7 @@ class RunState:
     """Holds the in-memory streaming state for an active turn (one or more messages)."""
     message_ids: set[uuid.UUID] = field(default_factory=set)
     buffers: dict[str, dict[str, str]] = field(default_factory=dict)
+    milestones: list[dict[str, Any]] = field(default_factory=list)
     is_finished: bool = False
     cancel_requested: bool = False
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
@@ -42,23 +43,32 @@ def has_active_run(message_id: uuid.UUID) -> bool:
 
 def publish(run: RunState, event: dict[str, Any]) -> None:
     """
-    Atomically updates catch-up buffers (when applicable) and fans out an event
-    to all connected client queues.
+    Atomically updates catch-up buffers/milestones (when applicable) and fans out
+    an event to all connected client queues.
     """
     event_type = event.get("type")
     msg_id = event.get("message_id")
 
     # --- ATOMIC BLOCK START (no await) ---
-    if msg_id:
-        if event_type == "token":
-            buf = run.buffers.setdefault(msg_id, {"content": "", "reasoning": ""})
-            buf["content"] += event.get("content", "")
-        elif event_type == "reasoning":
-            buf = run.buffers.setdefault(msg_id, {"content": "", "reasoning": ""})
-            buf["reasoning"] += event.get("content", "")
-        elif event_type in ("done", "error", "canceled"):
-            # Message is now committed in DB; drop its live catch-up buffer
-            run.buffers.pop(msg_id, None)
+    if event_type == "token" and msg_id:
+        buf = run.buffers.setdefault(msg_id, {"content": "", "reasoning": ""})
+        buf["content"] += event.get("content", "")
+    elif event_type == "reasoning" and msg_id:
+        buf = run.buffers.setdefault(msg_id, {"content": "", "reasoning": ""})
+        buf["reasoning"] += event.get("content", "")
+    elif event_type in ("message_created", "tool_calls"):
+        run.milestones.append(event)
+    elif event_type in ("done", "error", "canceled"):
+        # Message is now committed in DB; pop live buffer and attach any streamed text
+        # onto the milestone copy so late-joining clients still get the final content.
+        buf = run.buffers.pop(msg_id, None) if msg_id else None
+        milestone = dict(event)
+        if buf:
+            if "content" not in milestone and buf["content"]:
+                milestone["content"] = buf["content"]
+            if "reasoning" not in milestone and buf["reasoning"]:
+                milestone["reasoning"] = buf["reasoning"]
+        run.milestones.append(milestone)
 
     for q in run.clients:
         q.put_nowait(event)
@@ -104,9 +114,21 @@ async def get_stream(message_id: uuid.UUID) -> AsyncGenerator[dict[str, Any], No
     ]
     queue: asyncio.Queue = asyncio.Queue()
     run.clients.append(queue)
+    # --- ATOMIC BLOCK START (no await) ---
+    milestones = list(run.milestones)
+    catch_ups = [
+        (mid, buf["content"], buf["reasoning"])
+        for mid, buf in run.buffers.items()
+        if buf["content"] or buf["reasoning"]
+    ]
+    queue: asyncio.Queue = asyncio.Queue()
+    run.clients.append(queue)
     # --- ATOMIC BLOCK END ---
 
     try:
+        for event in milestones:
+            yield event
+
         for mid, content, reasoning in catch_ups:
             yield {
                 "type": "catch_up",
