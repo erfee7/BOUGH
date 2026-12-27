@@ -84,7 +84,7 @@ async def _run_turn(
             step = await _run_llm_step(
                 run, current_msg_id, history, model, parameters, tool_schemas, is_final_pass
             )
-            if step.status != "complete" or not step.tool_calls or is_final_pass:
+            if step.status != "complete" or not step.tool_calls or is_final_pass or run.cancel_requested:
                 return
 
             history.append({
