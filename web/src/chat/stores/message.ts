@@ -14,12 +14,7 @@ export const useMessageStore = defineStore('message', () => {
     
     const messages = ref<Message[]>([]);
     const activeLeafId = ref<string | null>(null);
-    // Derived: the composer is streaming iff the visible leaf is still being
-    // generated. Listeners never write this — they only update message records.
-    const isStreaming = computed(() => {
-        const leaf = messages.value.find(m => m.id === activeLeafId.value);
-        return !!leaf && (leaf.status === 'pending' || leaf.status === 'streaming');
-    });
+    const abortController = ref<AbortController | null>(null);
 
     // Adjustable UI refresh rate in milliseconds (0 = update on every token, 50 = 20fps)
     const streamRefreshInterval = ref(50);
@@ -35,21 +30,45 @@ export const useMessageStore = defineStore('message', () => {
         updateLocalConfig({ streamRefreshInterval: value });
     });
 
-    let abortController: AbortController | null = null;
+    // --- Helpers ---
+    function normalizeMessage(data: any): Message {
+        return {
+            id: data.id,
+            parent_id: data.parent_id,
+            role: data.role,
+            content: data.content,
+            reasoning: data.reasoning ?? null,
+            attachments: data.attachments ?? [],
+            tool_calls: data.tool_calls ?? null,
+            tool_call_id: data.tool_call_id ?? null,
+            status: data.status,
+            creation_data: data.creation_data,
+            error_data: data.error_data,
+            metadata: data.metadata,
+            created_at: data.created_at
+        };
+    }
 
     // --- Getters ---
     const activePath = computed(() => {
         return getActivePath(messages.value, activeLeafId.value);
     });
 
+    // Derived: streaming while an SSE run is connected OR any message on the visible
+    // path is still pending/streaming (covers parallel tools & dropped SSE connections).
+    const isStreaming = computed(() =>
+        abortController.value !== null ||
+        activePath.value.some(m => m.status === 'pending' || m.status === 'streaming')
+    );
+
     // --- Actions ---
 
     // 0a. Detach the browser's SSE listener (aborts the HTTP request only —
     // the server-side generation keeps running)
     function stopStreaming() {
-        if (abortController) {
-            abortController.abort();
-            abortController = null;
+        if (abortController.value) {
+            abortController.value.abort();
+            abortController.value = null;
         }
     }
 
@@ -58,9 +77,11 @@ export const useMessageStore = defineStore('message', () => {
         stopStreaming();
         activeLeafId.value = messageId;
         if (!messageId) return;
-        const msg = messages.value.find(m => m.id === messageId);
-        if (msg && (msg.status === 'pending' || msg.status === 'streaming')) {
-            startStreaming(messageId);
+        const generatingMsg = activePath.value.find(
+            m => m.status === 'pending' || m.status === 'streaming'
+        );
+        if (generatingMsg) {
+            startStreaming(generatingMsg.id);
         }
     }
 
@@ -71,7 +92,7 @@ export const useMessageStore = defineStore('message', () => {
             if (!response.ok) throw new Error('Failed to load conversation');
             
             const data = await response.json();
-            messages.value = data.messages;
+            messages.value = data.messages.map(normalizeMessage);
             activateLeaf(data.conversation.active_leaf_id);
         }
         catch (error) {
@@ -101,19 +122,7 @@ export const useMessageStore = defineStore('message', () => {
                 if (!devResponse.ok) throw new Error('Failed to append developer message');
                 const devData = await devResponse.json();
                 
-                const devMsg: Message = {
-                    id: devData.id,
-                    parent_id: devData.parent_id,
-                    role: devData.role,
-                    content: devData.content,
-                    reasoning: devData.reasoning ?? null,
-                    attachments: devData.attachments ?? [],
-                    status: devData.status,
-                    creation_data: devData.creation_data,
-                    error_data: devData.error_data,
-                    metadata: devData.metadata,
-                    created_at: devData.created_at
-                };
+                const devMsg = normalizeMessage(devData);
                 
                 messages.value.push(devMsg);
                 currentParentId = devMsg.id;
@@ -129,19 +138,7 @@ export const useMessageStore = defineStore('message', () => {
             if (!response.ok) throw new Error('Failed to append message');
             const data = await response.json();
             
-            const userMsg: Message = {
-                id: data.id,
-                parent_id: data.parent_id,
-                role: data.role,
-                content: data.content,
-                reasoning: data.reasoning ?? null,
-                attachments: data.attachments ?? [],
-                status: data.status,
-                creation_data: data.creation_data,
-                error_data: data.error_data,
-                metadata: data.metadata,
-                created_at: data.created_at
-            };
+            const userMsg = normalizeMessage(data);
             
             messages.value.push(userMsg);
             activateLeaf(userMsg.id);
@@ -170,19 +167,7 @@ export const useMessageStore = defineStore('message', () => {
             if (!response.ok) throw new Error('Failed to start generation');
             const data = await response.json();
             
-            const assistantMsg: Message = {
-                id: data.id,
-                parent_id: data.parent_id,
-                role: data.role,
-                content: data.content,
-                reasoning: data.reasoning ?? null,
-                attachments: data.attachments ?? [],
-                status: data.status,
-                creation_data: data.creation_data,
-                error_data: data.error_data,
-                metadata: data.metadata,
-                created_at: data.created_at
-            };
+            const assistantMsg = normalizeMessage(data);
             
             messages.value.push(assistantMsg);
             activateLeaf(assistantMsg.id);
@@ -197,138 +182,171 @@ export const useMessageStore = defineStore('message', () => {
         }
     }
 
-    // 4. Attach the single SSE listener to read the stream
+    // 4. Attach the single SSE listener to read the run stream (may span multiple messages)
     async function startStreaming(messageId: string) {
-        abortController = new AbortController();
-        
+        const controller = new AbortController();
+        abortController.value = controller;
+
         const decoder = new TextDecoder();
-        
         let chunksBuffer = '';
-        
-        // --- Throttle Buffers ---
-        let contentBuffer = '';
-        let reasoningBuffer = '';
+
+        // --- Per-Message Throttle Buffers ---
+        const buffers = new Map<string, { content: string; reasoning: string }>();
         let flushTimer: number | null = null;
 
-        // Flushes buffered tokens to the reactive array when called (by timer or upon stream end)
-        const flushBuffers = () => {
-            const msgIndex = messages.value.findIndex(m => m.id === messageId);
+        // Flushes buffered tokens for one message to the reactive array when called (by timer or upon message/stream end)
+        const flushMessage = (targetId: string) => {
+            const buf = buffers.get(targetId);
+            if (!buf || (!buf.content && !buf.reasoning)) return;
+
+            const msgIndex = messages.value.findIndex(m => m.id === targetId);
             if (msgIndex === -1) return;
 
-            let mutated = false;
-            if (contentBuffer) {
-                messages.value[msgIndex].content = (messages.value[msgIndex].content || '') + contentBuffer;
-                contentBuffer = '';
-                mutated = true;
+            if (buf.content) {
+                messages.value[msgIndex].content = (messages.value[msgIndex].content || '') + buf.content;
+                buf.content = '';
             }
-            if (reasoningBuffer) {
-                messages.value[msgIndex].reasoning = (messages.value[msgIndex].reasoning || '') + reasoningBuffer;
-                reasoningBuffer = '';
-                mutated = true;
+            if (buf.reasoning) {
+                messages.value[msgIndex].reasoning = (messages.value[msgIndex].reasoning || '') + buf.reasoning;
+                buf.reasoning = '';
             }
-            if (mutated && messages.value[msgIndex].status === 'pending') {
+            if (messages.value[msgIndex].status === 'pending') {
                 messages.value[msgIndex].status = 'streaming';
+            }
+        };
+
+        const flushAllBuffers = () => {
+            for (const targetId of buffers.keys()) {
+                flushMessage(targetId);
             }
         };
 
         try {
             const response = await apiFetch(`/api/chat/messages/${messageId}/stream`, {
-                signal: abortController.signal // Pass the signal to fetch
+                signal: controller.signal // Pass the signal to fetch
             });
-            
+
             if (!response.body) throw new Error('No response body');
-            
+
             const reader = response.body.getReader();
-            
+
             // Start the throttled flusher if interval > 0
             if (streamRefreshInterval.value > 0) {
                 // Sets a background timer to flush accumulated buffers periodically, reducing DOM updates
-                flushTimer = window.setInterval(flushBuffers, streamRefreshInterval.value);
+                flushTimer = window.setInterval(flushAllBuffers, streamRefreshInterval.value);
             }
 
             while (true) {
                 // Read bytes from the TCP stream
                 const { done, value } = await reader.read();
-                
+
                 if (done) break;
-                
+
                 // Convert bytes to string and add to our buffer
                 chunksBuffer += decoder.decode(value, { stream: true });
-                
+
                 // SSE events are separated by a double newline
                 const chunks = chunksBuffer.split('\n\n');
-                
+
                 // The last item might be an incomplete chunk, so we save it back to the buffer
                 chunksBuffer = chunks.pop() || '';
-                
+
                 // Process all complete chunks
                 for (const chunk of chunks) {
                     // Strip the "data: " prefix
                     if (!chunk.startsWith('data: ')) continue;
                     const jsonStr = chunk.replace('data: ', '');
-                    
+
                     if (jsonStr === '[DONE]') {
-                        // // Flush any remaining buffered content before exiting
-                        // flushBuffers();
-                        // if (flushTimer) clearInterval(flushTimer);
-                        // flushTimer = null;
                         return;
                     }
-                    
+
                     // Parse the JSON event
                     const event = JSON.parse(jsonStr);
-                    
-                    // Find the message we are updating in the reactive array
-                    const msgIndex = messages.value.findIndex(m => m.id === messageId);
-                    if (msgIndex !== -1) {
-                        if (event.type === 'catch_up') {
-                            // Reset buffers and assign directly to avoid duplication
-                            contentBuffer = '';
-                            reasoningBuffer = '';
-                            messages.value[msgIndex].content = event.content || '';
-                            messages.value[msgIndex].reasoning = event.reasoning || '';
-                            messages.value[msgIndex].status = 'streaming';
-                        } else if (event.type === 'token') {
-                            // Append to buffer instead of mutating ref directly
-                            contentBuffer += event.content;
-                            // If interval is 0, flush immediately (no throttling)
-                            if (streamRefreshInterval.value === 0) flushBuffers();
-                        } else if (event.type === 'reasoning') {
-                            // Append to buffer instead of mutating ref directly
-                            reasoningBuffer += event.content;
-                            // If interval is 0, flush immediately (no throttling)
-                            if (streamRefreshInterval.value === 0) flushBuffers();
-                        } else if (event.type === 'done') {
-                            // Flush remaining tokens before applying final state
-                            flushBuffers();
-                            if (flushTimer) clearInterval(flushTimer);
-                            flushTimer = null;
-                            
-                            messages.value[msgIndex].status = 'complete';
-                            // Fallback: If the stream finished while we were disconnected, the backend sends the final content/reasoning here
-                            if (event.content) messages.value[msgIndex].content = event.content;
-                            if (event.reasoning) messages.value[msgIndex].reasoning = event.reasoning;
-                            if (event.metadata) messages.value[msgIndex].metadata = event.metadata;
-                        } else if (event.type === 'canceled') {
-                            // Flush remaining tokens before applying canceled state
-                            flushBuffers();
-                            if (flushTimer) clearInterval(flushTimer);
-                            flushTimer = null;
-                            
-                            messages.value[msgIndex].status = 'canceled';
-                            if (event.content) messages.value[msgIndex].content = event.content;
-                            if (event.reasoning) messages.value[msgIndex].reasoning = event.reasoning;
-                        } else if (event.type === 'error') {
-                            // Flush remaining tokens before applying error state
-                            flushBuffers();
-                            if (flushTimer) clearInterval(flushTimer);
-                            flushTimer = null;
-                            
-                            messages.value[msgIndex].status = 'error';
-                            if (event.content) messages.value[msgIndex].content = event.content;
-                            if (event.reasoning) messages.value[msgIndex].reasoning = event.reasoning;
-                            if (event.error_data) messages.value[msgIndex].error_data = event.error_data;
+
+                    if (event.type === 'run_done') {
+                        flushAllBuffers();
+                        return;
+                    }
+
+                    if (event.type === 'message_created' && event.message) {
+                        const newMsg = normalizeMessage(event.message);
+                        // Idempotent: ignore if already fetched from DB before stream attached
+                        if (!messages.value.some(m => m.id === newMsg.id)) {
+                            messages.value.push(newMsg);
+                            activeLeafId.value = newMsg.id;
                         }
+                        continue;
+                    }
+
+                    // Find the message we are updating in the reactive array
+                    const targetId: string = event.message_id || messageId;
+                    const msgIndex = messages.value.findIndex(m => m.id === targetId);
+                    if (msgIndex === -1) continue;
+
+                    if (event.type === 'catch_up') {
+                        // Reset buffer and assign directly to avoid duplication
+                        buffers.delete(targetId);
+                        messages.value[msgIndex].content = event.content || '';
+                        messages.value[msgIndex].reasoning = event.reasoning || '';
+                        messages.value[msgIndex].status = 'streaming';
+                    } else if (event.type === 'token') {
+                        // Append to buffer instead of mutating ref directly
+                        const buf = buffers.get(targetId) ?? { content: '', reasoning: '' };
+                        buf.content += event.content;
+                        buffers.set(targetId, buf);
+                        // If interval is 0, flush immediately (no throttling)
+                        if (streamRefreshInterval.value === 0) flushMessage(targetId);
+                    } else if (event.type === 'reasoning') {
+                        // Append to buffer instead of mutating ref directly
+                        const buf = buffers.get(targetId) ?? { content: '', reasoning: '' };
+                        buf.reasoning += event.content;
+                        buffers.set(targetId, buf);
+                        // If interval is 0, flush immediately (no throttling)
+                        if (streamRefreshInterval.value === 0) flushMessage(targetId);
+                    } else if (event.type === 'tool_calls') {
+                        flushMessage(targetId);
+                        messages.value[msgIndex].tool_calls = event.tool_calls;
+                    } else if (event.type === 'done') {
+                        // Flush remaining tokens before applying final state
+                        flushMessage(targetId);
+                        buffers.delete(targetId);
+
+                        messages.value[msgIndex].status = 'complete';
+                        // Fallback: If the stream finished while we were disconnected (or for tool outputs), the backend sends the final content/reasoning here
+                        if (event.content !== undefined && event.content !== null) {
+                            messages.value[msgIndex].content = event.content;
+                        }
+                        if (event.reasoning !== undefined && event.reasoning !== null) {
+                            messages.value[msgIndex].reasoning = event.reasoning;
+                        }
+                        if (event.metadata) messages.value[msgIndex].metadata = event.metadata;
+                    } else if (event.type === 'canceled') {
+                        // Flush remaining tokens before applying canceled state
+                        flushMessage(targetId);
+                        buffers.delete(targetId);
+
+                        messages.value[msgIndex].status = 'canceled';
+                        if (event.content !== undefined && event.content !== null) {
+                            messages.value[msgIndex].content = event.content;
+                        }
+                        if (event.reasoning !== undefined && event.reasoning !== null) {
+                            messages.value[msgIndex].reasoning = event.reasoning;
+                        }
+                    } else if (event.type === 'error') {
+                        // Flush remaining tokens before applying error state
+                        flushMessage(targetId);
+                        buffers.delete(targetId);
+
+                        messages.value[msgIndex].status = 'error';
+                        if (event.content !== undefined && event.content !== null) {
+                            messages.value[msgIndex].content = event.content;
+                        }
+                        if (event.reasoning !== undefined && event.reasoning !== null) {
+                            messages.value[msgIndex].reasoning = event.reasoning;
+                        }
+                        if (event.metadata) messages.value[msgIndex].metadata = event.metadata;
+                        if (event.error_data) messages.value[msgIndex].error_data = event.error_data;
                     }
                 }
             }
@@ -336,7 +354,7 @@ export const useMessageStore = defineStore('message', () => {
         catch (error) {
             if (error instanceof Error && error.name === 'AbortError') {
                 // Expected on navigation, flush whatever we have left so it matches DB
-                flushBuffers();
+                flushAllBuffers();
                 return;
             }
             console.error("Streaming error:", error);
@@ -344,7 +362,11 @@ export const useMessageStore = defineStore('message', () => {
         finally {
             // Clean up timer and flush stragglers if loop breaks unexpectedly
             if (flushTimer) clearInterval(flushTimer);
-            flushBuffers();
+            flushAllBuffers();
+            // Identity guard: only clear if we are still the active listener
+            if (abortController.value === controller) {
+                abortController.value = null;
+            }
         }
     }
 
@@ -359,19 +381,7 @@ export const useMessageStore = defineStore('message', () => {
             if (!response.ok) throw new Error('Failed to append message');
             const data = await response.json();
             
-            const newMsg: Message = {
-                id: data.id,
-                parent_id: data.parent_id,
-                role: data.role,
-                content: data.content,
-                reasoning: data.reasoning ?? null,
-                attachments: data.attachments ?? [],
-                status: data.status,
-                creation_data: data.creation_data,
-                error_data: data.error_data,
-                metadata: data.metadata,
-                created_at: data.created_at
-            };
+            const newMsg = normalizeMessage(data);
             
             messages.value.push(newMsg);
             activateLeaf(newMsg.id);
@@ -413,23 +423,28 @@ export const useMessageStore = defineStore('message', () => {
         }
     }
 
-    // 7. Cancel an active generation
+    // 7. Cancel an active generation (single or multi-step run)
     async function cancelGeneration() {
-        if (!activeLeafId.value || !isStreaming.value) return;
-        const messageId = activeLeafId.value;
-        
+        if (!isStreaming.value) return;
+
+        const inFlight = activePath.value.filter(
+            m => m.status === 'pending' || m.status === 'streaming'
+        );
+        const targetId = inFlight[0]?.id ?? activeLeafId.value;
+        if (!targetId) return;
+
         // Abort the local SSE listener
         stopStreaming();
-        
-        // Update local state immediately so UI unlocks
-        const msgIndex = messages.value.findIndex(m => m.id === messageId);
-        if (msgIndex !== -1) {
-            messages.value[msgIndex].status = 'canceled';
+
+        // Optimistically mark only still-running messages as canceled
+        // (never overwrite an already-completed parallel tool)
+        for (const msg of inFlight) {
+            msg.status = 'canceled';
         }
-        
-        // Tell the backend to stop the LLM and save partial content
+
+        // Tell the backend to stop the entire owning run
         try {
-            await apiFetch(`/api/chat/messages/${messageId}/cancel`, { method: 'POST' });
+            await apiFetch(`/api/chat/messages/${targetId}/cancel`, { method: 'POST' });
         } catch (error) {
             console.error("Error canceling message:", error);
         }
