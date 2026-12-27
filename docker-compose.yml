@@ -39,6 +39,10 @@ services:
       PROVIDER_API_KEY: ${PROVIDER_API_KEY}
       PROVIDER_BASE_URL: ${PROVIDER_BASE_URL:-https://openrouter.ai/api/v1}
       DEFAULT_MODEL: ${DEFAULT_MODEL:-openrouter/free}
+      # Pass Web Tools configuration (optional)
+      WEB_SEARCH_PROVIDER: ${WEB_SEARCH_PROVIDER:-}
+      WEB_FETCH_PROVIDER: ${WEB_FETCH_PROVIDER:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
     depends_on:
       db:
         condition: service_healthy
