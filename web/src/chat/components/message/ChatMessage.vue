@@ -2,14 +2,15 @@
     <div 
         class="message-tile" 
         :class="{ 
-            'is-prompt': isPrompt, 
-            'user-role': !isPrompt && message.role === 'user', 
-            'assistant-role': !isPrompt && message.role === 'assistant', 
-            'error': !isPrompt && message.status === 'error' 
+            'is-prompt': isCompact, 
+            'is-tool': isTool,
+            'user-role': !isCompact && message.role === 'user', 
+            'assistant-role': !isCompact && message.role === 'assistant', 
+            'error': !isCompact && message.status === 'error' 
         }"
     >
         <!-- Avatar (Only for standard messages) -->
-        <div v-if="!isPrompt" class="avatar">
+        <div v-if="!isCompact" class="avatar">
             <svg v-if="message.role === 'user'" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" v-html="ICONS.user"></svg>
             <svg v-else viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" v-html="ICONS.bot"></svg>
         </div>
@@ -18,14 +19,29 @@
             <!-- Header -->
             <div 
                 class="message-header" 
-                :class="{ 'prompt-header': isPrompt, 'editing': isEditing }"
-                @click="isPrompt && !isEditing ? toggleExpand() : null"
+                :class="{ 'prompt-header': isCompact, 'editing': isEditing }"
+                @click="isCompact && !isEditing ? toggleExpand() : null"
             >
                 <template v-if="isPrompt">
                     <div class="prompt-label">
                         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" v-html="message.role === 'system' ? ICONS.settings : ICONS.terminal"></svg>
                         <span>{{ message.role === 'system' ? 'System Prompt' : 'Developer Prompt' }}</span>
                         <svg class="chevron" :class="{ 'expanded': isExpanded || isEditing }" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" v-html="ICONS.chevron_right"></svg>
+                    </div>
+                    <span v-if="isExpanded" class="msg-time" :title="formatAbsoluteTime(message.created_at)">{{ formatRelativeTime(message.created_at) }}</span>
+                </template>
+                <template v-else-if="isTool">
+                    <div class="prompt-label">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" v-html="ICONS.wrench"></svg>
+                        <span class="tool-header-name">{{ message.creation_data?.tool_name || 'Tool' }}</span>
+                        <span v-if="message.status === 'pending' || message.status === 'streaming'" class="tool-status">
+                            <span class="spinner tool-spinner"></span>
+                            Running...
+                        </span>
+                        <span v-else-if="message.status === 'error'" class="tool-status is-error">Failed</span>
+                        <span v-else-if="message.status === 'canceled'" class="tool-status is-muted">Canceled</span>
+                        <span v-else-if="toolExecutionTime !== null" class="tool-status is-muted">{{ toolExecutionTime.toFixed(2) }}s</span>
+                        <svg class="chevron" :class="{ 'expanded': isExpanded }" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" v-html="ICONS.chevron_right"></svg>
                     </div>
                     <span v-if="isExpanded" class="msg-time" :title="formatAbsoluteTime(message.created_at)">{{ formatRelativeTime(message.created_at) }}</span>
                 </template>
@@ -38,9 +54,9 @@
             <!-- Content Area -->
             <AttachmentList v-if="!isEditing" :attachments="message.attachments ?? []" />
             <div 
-                v-if="!isPrompt || isExpanded || isEditing" 
+                v-if="!isCompact || isExpanded || isEditing" 
                 class="content-wrapper" 
-                :class="{ 'prompt-content': isPrompt }"
+                :class="{ 'prompt-content': isCompact }"
             >
                 <EditArea 
                     v-if="isEditing"
@@ -56,12 +72,17 @@
                 />
                 <template v-else>
                     <ReasoningBlock 
-                        v-if="!isPrompt && message.reasoning" 
+                        v-if="!isCompact && message.reasoning" 
                         :reasoning="message.reasoning" 
                         :status="message.status" 
                         :content="message.content"
                     />
-                    <div class="message-content" :class="{ 'prompt-markdown': isPrompt }">
+                    <div v-if="isTool" class="tool-content">
+                        <pre v-if="message.content" class="tool-output">{{ message.content }}</pre>
+                        <span v-else-if="message.status === 'pending' || message.status === 'streaming'" class="placeholder">Running tool...</span>
+                        <span v-else-if="message.status !== 'error'" class="empty-prompt">Empty output</span>
+                    </div>
+                    <div v-else class="message-content" :class="{ 'prompt-markdown': isPrompt }">
                         <MdPreview 
                             v-if="message.content"
                             :modelValue="message.content" 
@@ -74,9 +95,13 @@
                             @dblclick="handleMarkdownDblClick"
                             @copy="handleMarkdownCopy"
                         />
-                        <span v-else-if="!isPrompt && (message.status === 'pending' || message.status === 'streaming')" class="placeholder">Thinking...</span>
+                        <span v-else-if="!isPrompt && !message.tool_calls?.length && (message.status === 'pending' || message.status === 'streaming')" class="placeholder">Thinking...</span>
                         <span v-else-if="isPrompt" class="empty-prompt">Empty prompt</span>
                     </div>
+                    <ToolCallsBlock
+                        v-if="message.role === 'assistant' && message.tool_calls?.length"
+                        :toolCalls="message.tool_calls"
+                    />
                     <ErrorBlock 
                         v-if="!isPrompt && message.status === 'error'" 
                         :errorData="message.error_data" 
@@ -89,6 +114,7 @@
                             :content="message.content"
                             :source="message.creation_data?.source"
                             :isInspecting="showDetails"
+                            :hasToolCalls="Boolean(message.tool_calls?.length)"
                             @switch-sibling="emit('switch-sibling', $event)"
                             @start-edit="emit('start-edit')"
                             @generate="emit('generate')"
@@ -96,7 +122,7 @@
                         />
                         <Transition name="fade">
                             <MessageDetails 
-                                v-if="showDetails && message.role === 'assistant'" 
+                                v-if="showDetails && (message.role === 'assistant' || message.role === 'tool')" 
                                 :creationData="message.creation_data" 
                                 :metadata="message.metadata" 
                                 :status="message.status"
@@ -120,6 +146,7 @@ import MessageActions from './MessageActions.vue';
 import MessageDetails from './MessageDetails.vue';
 import ErrorBlock from './ErrorBlock.vue';
 import AttachmentList from '../attachments/AttachmentList.vue';
+import ToolCallsBlock from './ToolCallsBlock.vue';
 import { ICONS } from '@/icons';
 import { handleMarkdownDblClick, handleMarkdownCopy } from '@/chat/utils/markdownInteractions';
 import { formatRelativeTime, formatAbsoluteTime } from '@/utils/time';
@@ -146,6 +173,9 @@ const emit = defineEmits<{
 }>();
 
 const isPrompt = computed(() => props.message.role === 'system' || props.message.role === 'developer');
+const isTool = computed(() => props.message.role === 'tool');
+const isCompact = computed(() => isPrompt.value || isTool.value);
+const toolExecutionTime = computed<number | null>(() => props.message.metadata?.server_metrics?.execution_time ?? null);
 const isExpanded = ref(props.siblingInfo.count > 1);
 const showDetails = ref(false);
 
@@ -377,6 +407,49 @@ function toggleExpand() {
     margin-left: 4px; /* Increased from 2px to add a space */
     vertical-align: text-bottom;
     animation: blink 1s step-end infinite;
+}
+
+.tool-header-name {
+    font-family: monospace;
+}
+
+.tool-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--text-muted);
+}
+
+.tool-status.is-error {
+    color: #fca5a5;
+}
+
+.tool-status.is-muted {
+    color: var(--text-faded);
+}
+
+.tool-spinner {
+    width: 12px;
+    height: 12px;
+    border-width: 1.5px;
+}
+
+.tool-output {
+    margin: 0;
+    padding: 10px 12px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+    font-family: monospace;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 400px;
+    overflow-y: auto;
 }
 
 @keyframes blink {
