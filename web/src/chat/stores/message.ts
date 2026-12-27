@@ -4,12 +4,14 @@ import { Message } from '@/types';
 import { apiFetch } from '@/utils/api';
 import { useConversationStore } from './conversation';
 import { useGenerationConfigStore } from './generationConfig';
+import { useToolsStore } from './tools';
 import { getActivePath, getSiblingInfo, getMostRecentDescendantLeaf, compareMessages } from '../utils/branchingUtils';
 import { loadLocalConfig, updateLocalConfig } from '../utils/persistence';
 
 export const useMessageStore = defineStore('message', () => {
     const conversationStore = useConversationStore();
     const generationConfigStore = useGenerationConfigStore();
+    const toolsStore = useToolsStore();
 
     
     const messages = ref<Message[]>([]);
@@ -158,6 +160,9 @@ export const useMessageStore = defineStore('message', () => {
     async function generateMessage(parentId: string) {
         try {
             const payload = generationConfigStore.buildGeneratePayload();
+            if (toolsStore.enabledTools.length > 0) {
+                payload.tools = [...toolsStore.enabledTools];
+            }
             const response = await apiFetch(`/api/chat/messages/${parentId}/generate`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },

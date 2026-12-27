@@ -5,8 +5,17 @@ import { apiFetch } from '@/utils/api';
 
 export const useToolsStore = defineStore('tools', () => {
     const tools = ref<ToolInfo[]>([]);
+    const enabledTools = ref<string[]>([]);
     const isLoading = ref(false);
     const isInitialized = ref(false);
+
+    function toggleTool(name: string) {
+        if (enabledTools.value.includes(name)) {
+            enabledTools.value = enabledTools.value.filter(t => t !== name);
+        } else {
+            enabledTools.value = [...enabledTools.value, name];
+        }
+    }
 
     async function fetchTools() {
         if (isInitialized.value || isLoading.value) return;
@@ -32,8 +41,10 @@ export const useToolsStore = defineStore('tools', () => {
 
     return {
         tools,
+        enabledTools,
         isLoading,
         isInitialized,
-        fetchTools
+        fetchTools,
+        toggleTool
     };
 });
