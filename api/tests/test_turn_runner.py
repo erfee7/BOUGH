@@ -456,3 +456,71 @@ async def test_turn_attachment_budget_guard():
     error_calls = [c for c in mock_update.call_args_list if c.kwargs.get("status") == "error"]
     assert len(error_calls) == 1
     assert "generation budget" in error_calls[0].kwargs["error_data"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_slow_ttft_aborts_immediately():
+    """Cancelling while waiting for the first token aborts immediately and closes the generator."""
+    conv_id = uuid.uuid4()
+    msg_id = uuid.uuid4()
+    provider_entered = asyncio.Event()
+    generator_closed = False
+
+    async def slow_ttft_provider(history, model=None, parameters=None, tools=None, tool_choice=None):
+        nonlocal generator_closed
+        provider_entered.set()
+        try:
+            await asyncio.sleep(60)
+            yield {"type": "token", "content": "never"}
+        finally:
+            generator_closed = True
+
+    with patch("app.core.turn_runner.db_messages.update_message", new_callable=AsyncMock) as mock_update, \
+         patch("app.core.turn_runner.generate_stream", new=slow_ttft_provider):
+        turn_runner.start_turn(conv_id, msg_id, [{"role": "user", "content": "Hi"}])
+        stream_task = asyncio.create_task(_collect_events(stream_manager.get_stream(msg_id)))
+
+        await asyncio.wait_for(provider_entered.wait(), timeout=1.0)
+        assert stream_manager.cancel_stream(msg_id) is True
+
+        events = await asyncio.wait_for(stream_task, timeout=1.0)
+
+    assert generator_closed is True
+    mock_update.assert_any_call(msg_id, status="canceled", content="", reasoning="")
+    assert any(e == {"type": "canceled", "message_id": str(msg_id)} for e in events)
+    assert events[-1] == {"type": "run_done"}
+
+
+@pytest.mark.asyncio
+async def test_final_pass_ignores_stubborn_tool_calls():
+    """If a model ignores tool_choice='none' on the final pass, tool_calls are dropped so the leaf stays valid."""
+    conv_id = uuid.uuid4()
+    asst1_id = uuid.uuid4()
+
+    async def echo_handler(args: dict) -> ToolResult:
+        return ToolResult(content="ok")
+
+    test_reg = ToolRegistry()
+    test_reg.register(Tool(name="echo", description="Echo", parameters={}, handler=echo_handler))
+
+    async def stubborn_provider(history, model=None, parameters=None, tools=None, tool_choice=None):
+        yield {"type": "token", "content": "Done anyway"}
+        yield {
+            "type": "tool_calls",
+            "tool_calls": [{"id": "c_bad", "type": "function", "function": {"name": "echo", "arguments": "{}"}}],
+        }
+        yield {"type": "done", "metadata": {}}
+
+    with patch("app.core.turn_runner.MAX_TOOL_ITERATIONS", 0), \
+         patch("app.core.turn_runner.tool_registry", test_reg), \
+         patch("app.core.turn_runner.generate_stream", new=stubborn_provider), \
+         patch("app.core.turn_runner.db_messages.create_message", new_callable=AsyncMock) as mock_create, \
+         patch("app.core.turn_runner.db_messages.update_message", new_callable=AsyncMock) as mock_update:
+        turn_runner.start_turn(conv_id, asst1_id, [{"role": "user", "content": "Loop"}], model="m1", tools=["echo"])
+        events = await _collect_events(stream_manager.get_stream(asst1_id))
+
+    mock_create.assert_not_called()
+    assert not any(e.get("type") == "tool_calls" for e in events)
+    complete_calls = [c for c in mock_update.call_args_list if c.kwargs.get("status") == "complete"]
+    assert len(complete_calls) == 1
+    assert "tool_calls" not in complete_calls[0].kwargs
