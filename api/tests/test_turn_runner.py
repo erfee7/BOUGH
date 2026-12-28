@@ -391,6 +391,47 @@ async def test_final_pass_drops_stubborn_tool_calls():
     assert not any(e["type"] == "tool_calls" for e in events)
 
 
+@pytest.mark.asyncio
+async def test_multi_step_replays_reasoning_details_in_memory_only():
+    """reasoning_details is replayed on follow-up LLM iterations but never saved to DB or published over SSE."""
+    conv_id, asst1_id = uuid.uuid4(), uuid.uuid4()
+    db = FakeDB(asst1_id)
+
+    test_reg = ToolRegistry()
+    test_reg.register(Tool(name="echo", description="Echo", parameters={}, handler=AsyncMock(return_value=ToolResult("ok"))))
+
+    rd_block = [{"type": "reasoning.encrypted", "data": "opaque-token", "index": 0}]
+    seen_histories: list[list[dict]] = []
+
+    async def provider(history, model=None, parameters=None, tools=None, tool_choice=None):
+        seen_histories.append(list(history))
+        if len(seen_histories) == 1:
+            yield {"type": "reasoning", "content": "Planning..."}
+            yield {"type": "reasoning_details", "reasoning_details": rd_block}
+            yield {
+                "type": "tool_calls",
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "echo", "arguments": "{}"}}],
+            }
+            yield {"type": "done", "metadata": {}}
+        else:
+            yield {"type": "token", "content": "Done"}
+            yield {"type": "done", "metadata": {}}
+
+    with ExitStack() as stack:
+        db.patch_runner(stack)
+        stack.enter_context(patch("app.core.turn_runner.tool_registry", test_reg))
+        stack.enter_context(patch("app.core.turn_runner.generate_stream", new=provider))
+
+        turn_runner.start_turn(conv_id, asst1_id, [{"role": "user", "content": "Go"}], model="m1", tools=["echo"])
+        events = await asyncio.wait_for(_collect_events(stream_manager.get_stream(asst1_id)), timeout=1.0)
+
+    assert len(seen_histories) == 2
+    assert seen_histories[1][1]["reasoning_details"] == rd_block
+    assert "reasoning_details" not in db.messages[asst1_id]
+    assert db.messages[asst1_id]["reasoning"] == "Planning..."
+    assert not any(e.get("type") == "reasoning_details" for e in events)
+
+
 # --- Cancellation & mid-step failure cleanup ---
 
 

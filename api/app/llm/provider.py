@@ -77,6 +77,55 @@ def _build_content_parts(content: str | None, attachments: list[dict[str, Any]])
 
     return parts
 
+
+_REASONING_CONCAT_FIELDS = {
+    "reasoning.text": "text",
+    "reasoning.summary": "summary",
+}
+
+
+def _accumulate_reasoning_details(
+    accumulated: list[dict[str, Any]],
+    merge_index: dict[tuple[str, int], dict[str, Any]],
+    delta_items: list[dict[str, Any]],
+) -> None:
+    """
+    Reassembles streamed OpenRouter delta.reasoning_details chunks while preserving
+    exact block order. Text/summary blocks with matching (type, index) are merged
+    (concatenating their text/summary and filling in trailing fields like signature);
+    encrypted or unknown blocks are appended verbatim.
+    """
+    for item in delta_items:
+        item_type = item.get("type")
+        concat_field = _REASONING_CONCAT_FIELDS.get(item_type) if isinstance(item_type, str) else None
+
+        if concat_field is None:
+            accumulated.append(dict(item))
+            continue
+
+        idx = item.get("index")
+        target: dict[str, Any] | None = None
+        if idx is not None:
+            target = merge_index.get((item_type, idx))
+        elif accumulated and accumulated[-1].get("type") == item_type and accumulated[-1].get("index") is None:
+            target = accumulated[-1]
+
+        if target is None:
+            entry = dict(item)
+            if entry.get(concat_field) is None:
+                entry[concat_field] = ""
+            accumulated.append(entry)
+            if idx is not None:
+                merge_index[(item_type, idx)] = entry
+        else:
+            chunk_text = item.get(concat_field)
+            if chunk_text:
+                target[concat_field] = (target.get(concat_field) or "") + chunk_text
+            for k, v in item.items():
+                if k != concat_field and v is not None:
+                    target[k] = v
+
+
 def _format_history(messages_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     Strips database metadata and formats the history for the OpenAI SDK.
@@ -100,11 +149,14 @@ def _format_history(messages_history: list[dict[str, Any]]) -> list[dict[str, An
 
         tool_calls = msg.get("tool_calls")
         if role == "assistant" and tool_calls:
-            formatted.append({
+            entry: dict[str, Any] = {
                 "role": "assistant",
                 "content": msg["content"] or None,
                 "tool_calls": tool_calls,
-            })
+            }
+            if msg.get("reasoning_details"):
+                entry["reasoning_details"] = msg["reasoning_details"]
+            formatted.append(entry)
             continue
 
         # .get(): titler-built payloads lack the "attachments" key entirely
@@ -138,6 +190,7 @@ async def generate_stream(
     Yields:
         {"type": "token", "content": "..."} for text chunks.
         {"type": "reasoning", "content": "..."} for reasoning chunks.
+        {"type": "reasoning_details", "reasoning_details": [...]} if the model returned structured reasoning blocks.
         {"type": "tool_calls", "tool_calls": [...]} if the model invoked tools.
         {"type": "done", "metadata": {...}} at the end of the stream.
         {"type": "error", "error_data": {...}} if an exception occurs.
@@ -152,6 +205,8 @@ async def generate_stream(
     
     usage_metadata = {}
     tool_calls_by_index: dict[int, dict[str, Any]] = {}
+    reasoning_details: list[dict[str, Any]] = []
+    reasoning_merge_index: dict[tuple[str, int], dict[str, Any]] = {}
     
     try:
         create_kwargs: dict[str, Any] = {
@@ -179,12 +234,17 @@ async def generate_stream(
                     delta_dict = chunk.choices[0].delta.model_dump()
                     content = delta_dict.get('content')
                     reasoning = delta_dict.get('reasoning') or delta_dict.get('reasoning_content')
+                    delta_reasoning_details = delta_dict.get('reasoning_details')
                     delta_tool_calls = delta_dict.get('tool_calls')
                     
                     if content:
                         yield {"type": "token", "content": content}
                     if reasoning:
                         yield {"type": "reasoning", "content": reasoning}
+                    if delta_reasoning_details:
+                        _accumulate_reasoning_details(
+                            reasoning_details, reasoning_merge_index, delta_reasoning_details
+                        )
                     if delta_tool_calls:
                         for tc in delta_tool_calls:
                             idx = tc.get("index", 0)
@@ -208,6 +268,9 @@ async def generate_stream(
             # Explicitly close the OpenAI AsyncStream to drop the HTTP connection immediately.
             # This triggers GeneratorExit unwinding when cancelled from the outside.
             await stream.close()
+
+        if reasoning_details:
+            yield {"type": "reasoning_details", "reasoning_details": reasoning_details}
                 
         if tool_calls_by_index:
             assembled = [tool_calls_by_index[i] for i in sorted(tool_calls_by_index)]

@@ -487,3 +487,104 @@ async def test_generate_stream_tool_message_missing_id_raises():
 
     assert "tool_call_id" in str(exc_info.value)
     mock_client.chat.completions.create.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_generate_stream_assembles_reasoning_details():
+    """Streamed reasoning_details merge text/summary chunks by (type, index) and preserve encrypted blocks in order."""
+    chunks_data = [
+        {
+            "content": None,
+            "reasoning": "Step 1. ",
+            "reasoning_details": [
+                {"type": "reasoning.text", "text": "Step 1. ", "signature": None, "index": 0},
+            ],
+        },
+        {
+            "content": None,
+            "reasoning": "Step 2.",
+            "reasoning_details": [
+                {"type": "reasoning.text", "text": "Step 2.", "signature": "sig-abc", "index": 0},
+            ],
+        },
+        {
+            "content": None,
+            "reasoning": None,
+            "reasoning_details": [
+                {"type": "reasoning.encrypted", "data": "enc-1", "format": "google-gemini-v1", "index": 1},
+            ],
+        },
+        {
+            "content": None,
+            "reasoning": None,
+            "reasoning_details": [
+                {"type": "reasoning.encrypted", "data": "enc-2", "format": "google-gemini-v1", "id": "call_1", "index": 2},
+            ],
+            "tool_calls": [
+                {"index": 0, "id": "call_1", "type": "function", "function": {"name": "web_search", "arguments": "{}"}},
+            ],
+        },
+    ]
+
+    async def stream_gen():
+        for data in chunks_data:
+            choice = MagicMock()
+            choice.delta.model_dump.return_value = data
+            yield MagicMock(choices=[choice], usage=None)
+
+    mock_client = AsyncMock()
+    mock_client.chat.completions.create = AsyncMock(return_value=MockAsyncStream(stream_gen()))
+
+    events = []
+    async for event in generate_stream(
+        messages_history=[{"role": "user", "content": "Think and search"}],
+        model="test-model",
+        client=mock_client,
+    ):
+        events.append(event)
+
+    assert events == [
+        {"type": "reasoning", "content": "Step 1. "},
+        {"type": "reasoning", "content": "Step 2."},
+        {
+            "type": "reasoning_details",
+            "reasoning_details": [
+                {"type": "reasoning.text", "text": "Step 1. Step 2.", "signature": "sig-abc", "index": 0},
+                {"type": "reasoning.encrypted", "data": "enc-1", "format": "google-gemini-v1", "index": 1},
+                {"type": "reasoning.encrypted", "data": "enc-2", "format": "google-gemini-v1", "id": "call_1", "index": 2},
+            ],
+        },
+        {
+            "type": "tool_calls",
+            "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "web_search", "arguments": "{}"}},
+            ],
+        },
+        {"type": "done", "metadata": {}},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_generate_stream_formats_tool_history_with_reasoning_details():
+    """Assistant tool-call messages forward reasoning_details when present and ignore plain DB reasoning."""
+    mock_client = AsyncMock()
+    mock_client.chat.completions.create = AsyncMock(return_value=MockAsyncStream(mock_stream_no_usage()))
+
+    calls = [{"id": "call_1", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]
+    rd = [{"type": "reasoning.encrypted", "data": "enc-blob", "index": 0}]
+    history = [
+        {"role": "user", "content": "Search"},
+        # Historical DB row: has plain 'reasoning' text only -> omitted
+        {"role": "assistant", "content": "", "reasoning": "old thought", "tool_calls": calls},
+        {"role": "tool", "tool_call_id": "call_1", "content": "Result 1"},
+        # In-loop entry: has structured reasoning_details -> forwarded verbatim
+        {"role": "assistant", "content": "", "tool_calls": calls, "reasoning_details": rd},
+        {"role": "tool", "tool_call_id": "call_1", "content": "Result 2"},
+    ]
+
+    async for _ in generate_stream(messages_history=history, model="test-model", client=mock_client):
+        pass
+
+    sent = mock_client.chat.completions.create.call_args.kwargs["messages"]
+    assert sent[1] == {"role": "assistant", "content": None, "tool_calls": calls}
+    assert sent[3] == {"role": "assistant", "content": None, "tool_calls": calls, "reasoning_details": rd}

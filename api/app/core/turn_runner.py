@@ -33,6 +33,7 @@ class _LLMStepResult:
     status: Literal["complete", "error", "canceled"]
     content: str = ""
     tool_calls: list[dict[str, Any]] | None = None
+    reasoning_details: list[dict[str, Any]] | None = None
 
 
 def start_turn(
@@ -87,11 +88,14 @@ async def _run_turn(
             if step.status != "complete" or not step.tool_calls or is_final_pass or run.cancel_requested:
                 return
 
-            history.append({
+            assistant_entry: dict[str, Any] = {
                 "role": "assistant",
                 "content": step.content,
                 "tool_calls": step.tool_calls,
-            })
+            }
+            if step.reasoning_details:
+                assistant_entry["reasoning_details"] = step.reasoning_details
+            history.append(assistant_entry)
 
             tool_step = await _run_tool_step(
                 run, conversation_id, current_msg_id, step.tool_calls, allowed_tools
@@ -204,6 +208,7 @@ async def _run_llm_step(
     """Streams one assistant message from 'streaming' to its terminal DB status."""
     accumulated_content = ""
     accumulated_reasoning = ""
+    assembled_reasoning_details: list[dict[str, Any]] | None = None
     assembled_tool_calls: list[dict[str, Any]] | None = None
     start_time = time.time()
 
@@ -253,6 +258,9 @@ async def _run_llm_step(
                         "content": content,
                     })
 
+                elif event_type == "reasoning_details":
+                    assembled_reasoning_details = event["reasoning_details"]
+
                 elif event_type == "tool_calls":
                     if is_final_pass:
                         logger.warning(
@@ -286,7 +294,9 @@ async def _run_llm_step(
                         "message_id": str(msg_id),
                         "metadata": metadata,
                     })
-                    return _LLMStepResult("complete", accumulated_content, assembled_tool_calls)
+                    return _LLMStepResult(
+                        "complete", accumulated_content, assembled_tool_calls, assembled_reasoning_details
+                    )
 
                 elif event_type == "error":
                     error_data = event.get("error_data", {})
