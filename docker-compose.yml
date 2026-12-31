@@ -55,8 +55,9 @@ services:
     container_name: bough_web
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443" # Expose HTTPS port for production
+      # Set BIND_IP=127.0.0.1 in local .env when testing prod locally; defaults to 0.0.0.0
+      - "${BIND_IP:-0.0.0.0}:80:80"
+      - "${BIND_IP:-0.0.0.0}:443:443" # Expose HTTPS port for production
     environment:
       # If DOMAIN is empty/unset, pass ":80" to Caddy for local HTTP mode
       - DOMAIN=${DOMAIN:-:80}

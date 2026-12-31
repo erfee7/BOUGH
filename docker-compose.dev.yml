@@ -1,11 +1,11 @@
 services:
   db:
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
 
   api:
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       # Prevent Python from writing .pyc files to disk in dev mode.
       # This stops host/container __pycache__ architecture conflicts entirely.
@@ -22,8 +22,8 @@ services:
       context: ./web
       dockerfile: Dockerfile.dev
     # Override the ports so we don't map port 80 in dev
-    ports:
-      - "5173:5173"
+    ports: !override
+      - "127.0.0.1:5173:5173"
     # Add the dev volumes
     volumes:
       - ./web:/app:z
